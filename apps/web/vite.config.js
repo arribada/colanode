@@ -5,6 +5,8 @@ import viteReact from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+import { sqliteJournalGuard } from './sqlite-journal-guard.js';
+
 // The build produces a long tail of large chunks that are only reachable
 // through rarely-used, already-lazy-loaded features, plus locale packs. None
 // of that should be blanket-downloaded by the service worker on install -- it
@@ -158,6 +160,8 @@ export default defineConfig({
     format: 'es',
   },
   plugins: [
+    // Fails the build on a sqlite-wasm that would corrupt local copies.
+    sqliteJournalGuard(),
     viteReact(),
     preloadCriticalWorkers(),
     VitePWA({
