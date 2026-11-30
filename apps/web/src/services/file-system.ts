@@ -2,6 +2,7 @@
 
 import { FileReadStream, FileSystem } from '@colanode/client/services';
 import { bytesToDataUrl, isSvgFileName, SVG_MIME_TYPE } from '@colanode/core';
+import { RESET_MARKER, retryWhileLocked } from '@colanode/web/lib/local-store';
 
 export class WebFileSystem implements FileSystem {
   private root: FileSystemDirectoryHandle | null = null;
@@ -87,10 +88,40 @@ export class WebFileSystem implements FileSystem {
     return arrayBuffer;
   }
 
+  // Removes everything this origin stored. It is meant to run before any
+  // database is opened: a file whose handle is held cannot be removed, which
+  // is why a handle that is only on its way out is waited for. The names are
+  // listed first because removing entries while iterating over them skips
+  // some. The reset marker goes last, so a wipe that is cut short is taken up
+  // again on the next start instead of leaving half a store behind.
   public async reset(): Promise<void> {
     const root = await this.ensureInitialized();
+    const names: string[] = [];
     for await (const [name] of root.entries()) {
-      await root.removeEntry(name, { recursive: true });
+      names.push(name);
+    }
+
+    for (const name of names) {
+      if (name === RESET_MARKER) {
+        continue;
+      }
+
+      await retryWhileLocked(() => this.removeIfPresent(root, name));
+    }
+
+    await this.removeIfPresent(root, RESET_MARKER);
+  }
+
+  private async removeIfPresent(
+    directory: FileSystemDirectoryHandle,
+    name: string
+  ): Promise<void> {
+    try {
+      await directory.removeEntry(name, { recursive: true });
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name !== 'NotFoundError') {
+        throw error;
+      }
     }
   }
 

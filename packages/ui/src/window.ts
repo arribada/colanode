@@ -9,8 +9,14 @@ interface SaveDialogOptions {
 
 export type WebPushState = 'unsupported' | 'denied' | 'enabled' | 'disabled';
 
+// Dispatched on `window` by the web app when a local database turns out to be
+// unreadable; `detail.message` carries what SQLite said.
+export const LOCAL_DAMAGED_EVENT = 'colanode:local-damaged';
+
 export interface ColanodeWindowApi {
   init: () => Promise<AppInitOutput>;
+  // Web only: what went wrong when init() answered 'error'.
+  initError?: () => string | null;
   reset: () => Promise<void>;
   executeMutation: <T extends MutationInput>(
     input: T

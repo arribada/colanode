@@ -11,6 +11,13 @@ import {
 } from '@colanode/ui/lib/pwa';
 import { getThemeVariables } from '@colanode/ui/lib/themes';
 import { BrowserNotSupported } from '@colanode/web/components/browser-not-supported';
+import {
+  INIT_FAILED_MESSAGE,
+  LOCAL_DAMAGED_EVENT,
+  LOCAL_DAMAGED_STATUS,
+  LOCAL_STATUS_CHANNEL,
+  requestLocalReset,
+} from '@colanode/web/lib/local-store';
 import { ColanodeWorkerApi } from '@colanode/web/lib/types';
 import { isOpfsSupported } from '@colanode/web/lib/utils';
 import { Root } from '@colanode/web/root';
@@ -130,13 +137,49 @@ const initializeApp = async () => {
   const worker = new DedicatedWorker();
   const workerApi = Comlink.wrap<ColanodeWorkerApi>(worker);
 
+  // Why the worker could not start, when it could not. It arrives as a plain
+  // message (Comlink ignores anything without its own id) just before init()
+  // answers 'error', so the start screen can say what happened.
+  let initError: string | null = null;
+  worker.addEventListener('message', (event: MessageEvent) => {
+    const data = event.data as { type?: string; message?: string } | null;
+    if (data?.type === INIT_FAILED_MESSAGE) {
+      initError = data.message ?? null;
+    }
+  });
+
+  // A database that SQLite refuses to read is announced to every tab by the
+  // worker that owns it. Passed on as a window event for the UI to pick up.
+  const localStatus = new BroadcastChannel(LOCAL_STATUS_CHANNEL);
+  localStatus.onmessage = (event: MessageEvent) => {
+    const data = event.data as { type?: string; message?: string } | null;
+    if (data?.type === LOCAL_DAMAGED_STATUS) {
+      window.dispatchEvent(
+        new CustomEvent(LOCAL_DAMAGED_EVENT, {
+          detail: { message: data.message ?? null },
+        })
+      );
+    }
+  };
+
   window.colanode = {
     init: async () => {
       return workerApi.init();
     },
+    initError: () => initError,
+    // The page only asks; the worker wipes the store when it next starts,
+    // before opening anything. Going through the worker would not do: it is
+    // the one holding the files, and it may be the very thing that is stuck.
+    //
+    // It leaves for "/" and not for the current address: once the store is
+    // empty nobody is signed in, and a workspace address would then answer
+    // "Workspace not found" where "/" leads to the sign-in screen. The
+    // promise is left pending on purpose, so that a caller's own reload()
+    // cannot run and cancel the navigation.
     reset: async () => {
-      await workerApi.reset();
-      window.location.reload();
+      await requestLocalReset();
+      window.location.replace('/');
+      await new Promise<never>(() => {});
     },
     executeMutation: async (input) => {
       return workerApi.executeMutation(input);

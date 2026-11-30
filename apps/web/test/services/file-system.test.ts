@@ -1,6 +1,8 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 
+import { RESET_MARKER } from '@colanode/web/lib/local-store';
 import { WebFileSystem } from '@colanode/web/services/file-system';
+
 import { MockFileSystemDirectoryHandle } from '../helpers/mock-opfs';
 
 describe('services/file-system', () => {
@@ -272,6 +274,79 @@ describe('services/file-system', () => {
       expect(await fs.exists('new.txt')).toBe(true);
       const data = await fs.readFile('new.txt');
       expect(data).toEqual(new Uint8Array([2]));
+    });
+
+    it('removes every entry, however many there are', async () => {
+      // Removing while iterating over the live listing skips entries.
+      const names = Array.from({ length: 9 }, (_, i) => `dir-${i}`);
+      for (const name of names) {
+        await fs.writeFile(`${name}/file.txt`, new Uint8Array([1]));
+      }
+
+      await fs.reset();
+
+      for (const name of names) {
+        expect(mockRoot.hasEntry(name)).toBe(false);
+      }
+    });
+
+    it('removes the reset marker last', async () => {
+      await fs.writeFile(RESET_MARKER, new Uint8Array());
+      await fs.writeFile('.app/app.db', new Uint8Array([1]));
+      await fs.writeFile('workspaces/a/file.png', new Uint8Array([2]));
+
+      const order: string[] = [];
+      const remove = mockRoot.removeEntry.bind(mockRoot);
+      vi.spyOn(mockRoot, 'removeEntry').mockImplementation(
+        async (name, options) => {
+          order.push(name);
+          await remove(name, options);
+        }
+      );
+
+      await fs.reset();
+
+      expect(order[order.length - 1]).toBe(RESET_MARKER);
+      expect(order.slice(0, -1).sort()).toEqual(['.app', 'workspaces']);
+      expect(mockRoot.hasEntry(RESET_MARKER)).toBe(false);
+    });
+
+    it('waits for a file that is still held instead of giving up', async () => {
+      await fs.writeFile('.app/app.db', new Uint8Array([1]));
+
+      const remove = mockRoot.removeEntry.bind(mockRoot);
+      let refusals = 2;
+      vi.spyOn(mockRoot, 'removeEntry').mockImplementation(
+        async (name, options) => {
+          if (name === '.app' && refusals > 0) {
+            refusals--;
+            throw new DOMException('held', 'NoModificationAllowedError');
+          }
+          await remove(name, options);
+        }
+      );
+
+      await fs.reset();
+
+      expect(mockRoot.hasEntry('.app')).toBe(false);
+    });
+
+    it('keeps the marker when the wipe fails, so the next start retries', async () => {
+      await fs.writeFile(RESET_MARKER, new Uint8Array());
+      await fs.writeFile('.app/app.db', new Uint8Array([1]));
+
+      const remove = mockRoot.removeEntry.bind(mockRoot);
+      vi.spyOn(mockRoot, 'removeEntry').mockImplementation(
+        async (name, options) => {
+          if (name === '.app') {
+            throw new DOMException('broken', 'UnknownError');
+          }
+          await remove(name, options);
+        }
+      );
+
+      await expect(fs.reset()).rejects.toMatchObject({ name: 'UnknownError' });
+      expect(mockRoot.hasEntry(RESET_MARKER)).toBe(true);
     });
   });
 

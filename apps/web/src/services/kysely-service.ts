@@ -18,6 +18,10 @@ import {
 } from 'kysely';
 
 import { KyselyBuildOptions, KyselyService } from '@colanode/client/services';
+import {
+  isCorruptError,
+  retryWhileLocked,
+} from '@colanode/web/lib/local-store';
 import { WebFileSystem } from '@colanode/web/services/file-system';
 
 const configureSqliteWasmUrl = () => {
@@ -31,9 +35,29 @@ const configureSqliteWasmUrl = () => {
   globalState.sqlite3InitModuleState = sqliteState;
 };
 
+interface WebKyselyServiceOptions {
+  // Called once per database file the first time SQLite refuses to read it.
+  onCorrupt?: (path: string, error: unknown) => void;
+}
+
 export class WebKyselyService implements KyselyService {
   private readonly pools: Map<string, SAHPoolUtil> = new Map();
+  private readonly reportedCorrupt = new Set<string>();
+  private readonly onCorrupt?: (path: string, error: unknown) => void;
   private sqlite3?: Sqlite3Static;
+
+  constructor(options: WebKyselyServiceOptions = {}) {
+    this.onCorrupt = options.onCorrupt;
+  }
+
+  public reportCorrupt(path: string, error: unknown): void {
+    if (this.reportedCorrupt.has(path)) {
+      return;
+    }
+
+    this.reportedCorrupt.add(path);
+    this.onCorrupt?.(path, error);
+  }
 
   public build<T>(options: KyselyBuildOptions): Kysely<T> {
     const dialect = new SqliteWasmDialect(this, options);
@@ -58,10 +82,32 @@ export class WebKyselyService implements KyselyService {
     }
   }
 
+  // Opens the pool of files a database lives in. Two things here keep a start
+  // right after a reload, or right after another tab closed, from costing the
+  // user their local copy:
+  //
+  // - The previous owner's file handles are released a moment AFTER its lock
+  //   is, so the first attempt can find a file still held. That is waited
+  //   out instead of being treated as a failure.
+  // - `preserveOnInitFailure`: left to its default, the library answers a
+  //   failed start by deleting the pool's directory, the databases with it.
+  //   A file that is merely busy must never be a reason to delete anything.
+  //
+  // A failed start is cached per pool name by the library, hence
+  // `forceReinitIfPreviouslyFailed` on every attempt but the first.
   public async buildPool(path: string): Promise<SAHPoolUtil> {
     const sqlite3 = await this.getSqlite3();
-    const pool = await sqlite3.installOpfsSAHPoolVfs({
-      name: this.buildVfsName(path),
+    const name = this.buildVfsName(path);
+    const pool = await retryWhileLocked((attempt) => {
+      // Built apart from the call: the typings of this release leave out
+      // `forceReinitIfPreviouslyFailed`, which the library does read.
+      const options = {
+        name,
+        preserveOnInitFailure: true,
+        forceReinitIfPreviouslyFailed: attempt > 0,
+      };
+
+      return sqlite3.installOpfsSAHPoolVfs(options);
     });
 
     this.pools.set(path, pool);
@@ -123,7 +169,11 @@ class SqliteWasmDriver implements Driver {
     }
 
     this.database = new pool.OpfsSAHPoolDb(this.options.path);
-    this.connection = new SqliteConnection(this.database);
+    this.connection = new SqliteConnection(this.database, (error) => {
+      if (isCorruptError(error)) {
+        this.kysely.reportCorrupt(this.options.path, error);
+      }
+    });
   }
 
   async acquireConnection(): Promise<DatabaseConnection> {
@@ -164,9 +214,11 @@ class SqliteWasmDriver implements Driver {
 
 class SqliteConnection implements DatabaseConnection {
   private readonly database: Database;
+  private readonly onError: (error: unknown) => void;
 
-  constructor(database: Database) {
+  constructor(database: Database, onError: (error: unknown) => void) {
     this.database = database;
+    this.onError = onError;
   }
 
   executeQuery<O>(compiledQuery: CompiledQuery): Promise<QueryResult<O>> {
@@ -174,13 +226,21 @@ class SqliteConnection implements DatabaseConnection {
     const parameters = compiledQuery.parameters as readonly BindableValue[];
     const columns: string[] = [];
 
-    const result = this.database.exec({
-      sql: sql,
-      bind: parameters,
-      returnValue: 'resultRows',
-      rowMode: 'array',
-      columnNames: columns,
-    });
+    let result: unknown[] | unknown[][];
+    try {
+      result = this.database.exec({
+        sql: sql,
+        bind: parameters,
+        returnValue: 'resultRows',
+        rowMode: 'array',
+        columnNames: columns,
+      });
+    } catch (error) {
+      // The caller still gets the error; this only lets the owner of the
+      // database learn that the file itself is the problem.
+      this.onError(error);
+      throw error;
+    }
 
     const rows = this.convertRowsToObjects(result, columns);
     return Promise.resolve({ rows: rows as O[] });

@@ -17,6 +17,13 @@ import {
   isColanodeDomain,
 } from '@colanode/core';
 import {
+  describeError,
+  INIT_FAILED_MESSAGE,
+  LOCAL_DAMAGED_STATUS,
+  LOCAL_STATUS_CHANNEL,
+  RESET_MARKER,
+} from '@colanode/web/lib/local-store';
+import {
   BroadcastInitMessage,
   BroadcastMessage,
   BroadcastMutationMessage,
@@ -44,11 +51,36 @@ broadcast.onmessage = (event) => {
   handleMessage(event.data);
 };
 
-navigator.locks.request('colanode', async () => {
+// Every tab hears this one, the owner's page included.
+const localStatus = new BroadcastChannel(LOCAL_STATUS_CHANNEL);
+
+const kysely = new WebKyselyService({
+  onCorrupt: (databasePath, error) => {
+    console.error(
+      `Colanode | the local database ${databasePath} is damaged`,
+      error
+    );
+    localStatus.postMessage({
+      type: LOCAL_DAMAGED_STATUS,
+      path: databasePath,
+      message: describeError(error),
+    });
+  },
+});
+
+// Brings the app up for the tab that owns the local copy. Returns false when
+// there is nothing to keep running (the store has to be reset first).
+const start = async (): Promise<boolean> => {
   const appMeta: AppMeta = {
     type: 'web',
     platform: navigator.userAgent,
   };
+
+  // The page asked for the local copy to be wiped. Nothing is open yet, which
+  // is the only moment every file can actually be removed.
+  if (await fs.exists(RESET_MARKER)) {
+    await fs.reset();
+  }
 
   const bootstrap = await WebBootstrapService.create(path, fs);
   if (bootstrap.needsFreshInstall) {
@@ -66,10 +98,10 @@ navigator.locks.request('colanode', async () => {
       result: appInitOutput,
     });
 
-    return;
+    return false;
   }
 
-  app = new AppService(appMeta, fs, new WebKyselyService(), path);
+  app = new AppService(appMeta, fs, kysely, path);
 
   await app.migrate();
   await app.init();
@@ -103,21 +135,27 @@ navigator.locks.request('colanode', async () => {
       continue;
     }
 
-    if (promise.type === 'init') {
-      promise.resolve(appInitOutput);
-    } else if (promise.type === 'query') {
-      const result = await app.mediator.executeQuery(promise.input);
-      promise.resolve(result);
-    } else if (promise.type === 'query_and_subscribe') {
-      const result = await app.mediator.executeQueryAndSubscribe(
-        promise.key,
-        promise.windowId,
-        promise.input
-      );
-      promise.resolve(result);
-    } else if (promise.type === 'mutation') {
-      const result = await app.mediator.executeMutation(promise.input);
-      promise.resolve(result);
+    // One request that fails must fail alone: it used to abort the start
+    // after "success" had been announced, leaving the others unanswered.
+    try {
+      if (promise.type === 'init') {
+        promise.resolve(appInitOutput);
+      } else if (promise.type === 'query') {
+        const result = await app.mediator.executeQuery(promise.input);
+        promise.resolve(result);
+      } else if (promise.type === 'query_and_subscribe') {
+        const result = await app.mediator.executeQueryAndSubscribe(
+          promise.key,
+          promise.windowId,
+          promise.input
+        );
+        promise.resolve(result);
+      } else if (promise.type === 'mutation') {
+        const result = await app.mediator.executeMutation(promise.input);
+        promise.resolve(result);
+      }
+    } catch (error) {
+      promise.reject(describeError(error));
     }
 
     pendingPromises.delete(id);
@@ -131,7 +169,54 @@ navigator.locks.request('colanode', async () => {
     });
   });
 
-  await new Promise(() => {});
+  return true;
+};
+
+// A start that throws used to end here in silence: the lock was released, no
+// result was ever sent, and the page waited on "loading your workspace" for
+// as long as the tab stayed open. The page is now told, with the reason.
+const failInit = (error: unknown) => {
+  const message = describeError(error);
+  console.error('Colanode | the local copy could not be opened', error);
+
+  app = null;
+  appInitOutput = 'error';
+  self.postMessage({ type: INIT_FAILED_MESSAGE, message });
+
+  for (const id of Array.from(pendingPromises.keys())) {
+    const promise = pendingPromises.get(id);
+    if (!promise) {
+      continue;
+    }
+
+    if (promise.type === 'init') {
+      promise.resolve('error');
+    } else {
+      promise.reject(message);
+    }
+
+    pendingPromises.delete(id);
+  }
+
+  // Whatever this worker managed to open stays held for as long as it lives,
+  // and whoever starts next -- another tab, or this page once reloaded --
+  // needs those files. The delay lets the answers above leave first.
+  setTimeout(() => self.close(), 250);
+};
+
+navigator.locks.request('colanode', async () => {
+  let running = false;
+  try {
+    running = await start();
+  } catch (error) {
+    failInit(error);
+    return;
+  }
+
+  if (running) {
+    // Holding the lock is what makes this tab the owner of the local copy.
+    await new Promise(() => {});
+  }
 });
 
 const broadcastMessage = (message: BroadcastMessage) => {
@@ -140,7 +225,9 @@ const broadcastMessage = (message: BroadcastMessage) => {
 
 const handleMessage = async (message: BroadcastMessage) => {
   if (message.type === 'init') {
-    if (!appInitOutput) {
+    // A worker that failed must not answer for the others: the tab that takes
+    // the lock next may well succeed, and has to be left to say so itself.
+    if (appInitOutput !== 'success' && appInitOutput !== 'reset') {
       return;
     }
 
@@ -276,8 +363,10 @@ const api: ColanodeWorkerApi = {
 
     return appInitOutput;
   },
+  // Only leaves the marker: the databases are open in this very worker, and
+  // files that are held cannot be removed. start() does the wipe next time.
   async reset() {
-    await fs.reset();
+    await fs.writeFile(RESET_MARKER, new Uint8Array());
   },
   async executeMutation(input) {
     if (!appInitOutput) {
