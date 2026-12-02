@@ -1911,7 +1911,7 @@ export const buildRecordAiContext = (
 
 // Field types computed from the record itself (not stored in `record.fields`),
 // so they always have a value to show on a card.
-const COMPUTED_FIELD_TYPES = new Set<FieldType>([
+export const COMPUTED_FIELD_TYPES: ReadonlySet<string> = new Set<FieldType>([
   'created_at',
   'created_by',
   'updated_at',

@@ -1,5 +1,5 @@
 import { GripVertical, SquareArrowOutUpRight, Star, Trash2 } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import React, { Fragment, useState } from 'react';
 import { toast } from 'sonner';
 
 import { LocalRecordNode } from '@colanode/client/types';
@@ -27,7 +27,10 @@ import {
 import { Link } from '@colanode/ui/components/ui/link';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
-import { useTableCellRange } from '@colanode/ui/contexts/table-cell-range';
+import {
+  rangeModeOf,
+  useTableCellRange,
+} from '@colanode/ui/contexts/table-cell-range';
 import { useTableFill } from '@colanode/ui/contexts/table-fill';
 import { useTableSelection } from '@colanode/ui/contexts/table-selection';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -38,7 +41,12 @@ import {
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import { useRecordDragDrop } from '@colanode/ui/hooks/use-record-reorder';
 import { getRecordConditionalColorClass } from '@colanode/ui/lib/databases';
+import { NAME_COL } from '@colanode/ui/lib/table-ranges';
 import { cn } from '@colanode/ui/lib/utils';
+
+// How a selected cell looks.
+const RANGE_CLASS =
+  'bg-blue-200/70 ring-1 ring-inset ring-blue-400 dark:bg-blue-800/50 dark:ring-blue-500';
 
 interface TableViewRowProps {
   index: number;
@@ -63,6 +71,33 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
     database.fields,
     workspace.userId
   );
+
+  // A press on a cell, the name included. With Ctrl (or Cmd) it starts a
+  // rectangle that is added to the selection, with Shift as well it stretches
+  // the last one; caught in the capture phase so that the cell's own editor
+  // does not open, and the drag is then followed by the table (table-view.tsx).
+  // A press with neither key is ordinary work on the cell: it drops the
+  // selection, as clicking elsewhere does in a spreadsheet.
+  const pressCell = (e: React.PointerEvent, col: number) => {
+    const mode = rangeModeOf(e);
+    if (mode) {
+      e.preventDefault();
+      e.stopPropagation();
+      range?.beginAt(index, col, mode);
+    } else if (range?.isActive) {
+      range.clear();
+    }
+  };
+
+  // The click that ends a selecting press. Left alone it reaches the cell,
+  // which opens its editor or its menu: the name went into edit mode and
+  // took the Delete key meant for the selection.
+  const swallowSelectingClick = (e: React.MouseEvent) => {
+    if (rangeModeOf(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
 
   // Notion-style row quick-actions: a grip handle (left gutter, on row hover)
   // opens a dropdown, and a right-click anywhere on the row opens the same set
@@ -134,6 +169,19 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
             <span
               className="flex shrink-0 items-center justify-center gap-0.5 text-sm text-muted-foreground"
               style={{ width: '30px', minWidth: '30px' }}
+              title="Ctrl + click to select the whole row"
+              // With Ctrl (or Cmd) the number in front of a row selects the
+              // row as cells, name included. Caught before the grip and the
+              // checkbox, whose own click is then swallowed below.
+              onPointerDownCapture={(e) => {
+                const mode = rangeModeOf(e);
+                if (mode) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  range?.selectRow(index, mode);
+                }
+              }}
+              onClickCapture={swallowSelectingClick}
             >
               <span
                 className={cn('group-hover/row:hidden', selected && 'hidden')}
@@ -241,8 +289,15 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
               />
             </span>
             <div
-              className="h-8 shrink-0 border-r overflow-hidden"
+              data-cell-row={index}
+              data-cell-col={NAME_COL}
+              className={cn(
+                'h-8 shrink-0 border-r overflow-hidden',
+                (range?.isSelected(index, NAME_COL) ?? false) && RANGE_CLASS
+              )}
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
+              onPointerDownCapture={(e) => pressCell(e, NAME_COL)}
+              onClickCapture={swallowSelectingClick}
             >
               <TableViewNameCell record={record} />
             </div>
@@ -257,20 +312,11 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
                   className={cn(
                     'group/cell relative h-8 shrink-0 border-r p-1 overflow-hidden',
                     inFillRange && 'bg-blue-100/70 dark:bg-blue-900/40',
-                    inRange &&
-                      'bg-blue-200/70 ring-1 ring-inset ring-blue-400 dark:bg-blue-800/50 dark:ring-blue-500'
+                    inRange && RANGE_CLASS
                   )}
                   style={{ width: `${field.width}px`, minWidth: `${field.width}px` }}
-                  // Ctrl (or Cmd) + press starts a cell-range selection. Capture
-                  // phase so it fires before the cell's own editor opens; the drag
-                  // itself is tracked at the window level (see table-view.tsx).
-                  onPointerDownCapture={(e) => {
-                    if (e.ctrlKey || e.metaKey) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      range?.beginAt(index, col);
-                    }
-                  }}
+                  onPointerDownCapture={(e) => pressCell(e, col)}
+                  onClickCapture={swallowSelectingClick}
                   onPointerEnter={() => fill?.enter(index, col)}
                 >
                   <RecordFieldValue field={field.field} />

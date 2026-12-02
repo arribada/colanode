@@ -1,12 +1,19 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
-import { FieldValue } from '@colanode/core';
-import { parseNumberLoose } from '@colanode/ui/editor/views/table-sort';
 import { LocalRecordNode } from '@colanode/client/types';
+import { FieldValue } from '@colanode/core';
 import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-filter-button';
 import { ViewQuickSearch } from '@colanode/ui/components/databases/search/view-quick-search';
 import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
 import { ViewSortButton } from '@colanode/ui/components/databases/search/view-sort-button';
+import { TableCellRangeBar } from '@colanode/ui/components/databases/tables/table-cell-range-bar';
 import { TableSelectionBar } from '@colanode/ui/components/databases/tables/table-selection-bar';
 import { TableViewBody } from '@colanode/ui/components/databases/tables/table-view-body';
 import { TableViewHeader } from '@colanode/ui/components/databases/tables/table-view-header';
@@ -15,67 +22,38 @@ import { TableViewSummaryRow } from '@colanode/ui/components/databases/tables/ta
 import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-fullscreen-button';
 import { ViewSettingsPopover } from '@colanode/ui/components/databases/view-settings-popover';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
-import {
-  CellPos,
-  TableCellRangeContext,
-} from '@colanode/ui/contexts/table-cell-range';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { TableCellRangeContext } from '@colanode/ui/contexts/table-cell-range';
 import {
   TableFillContext,
   TableFillState,
 } from '@colanode/ui/contexts/table-fill';
 import { TableSelectionContext } from '@colanode/ui/contexts/table-selection';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-
-const cellToText = (v: FieldValue | undefined): string => {
-  if (v === undefined) {
-    return '';
-  }
-  const val = (v as { value?: unknown }).value;
-  if (val === null || val === undefined) {
-    return '';
-  }
-  return typeof val === 'object' ? JSON.stringify(val) : String(val);
-};
-
-// Parse a TSV clipboard payload into a grid of raw strings. Rows split on
-// newlines (tolerating CRLF), columns on tabs; a trailing newline is ignored.
-const parseTsv = (text: string): string[][] =>
-  text
-    .replace(/\r\n?/g, '\n')
-    .replace(/\n$/, '')
-    .split('\n')
-    .map((line) => line.split('\t'));
-
-// Coerce one pasted cell string to the target field's value shape. Returns
-// undefined to clear an empty cell, or 'skip' for field types we don't paste
-// into (dates, selects, relations, ...) so we never corrupt structured values.
-const coerceCell = (
-  raw: string,
-  type: string
-): FieldValue | undefined | 'skip' => {
-  const trimmed = raw.trim();
-  switch (type) {
-    case 'number': {
-      if (trimmed === '') {
-        return undefined;
-      }
-      const parsed = parseNumberLoose(trimmed);
-      return parsed !== null
-        ? { type: 'number', value: parsed }
-        : 'skip';
-    }
-    case 'text':
-      return trimmed === '' ? undefined : { type: 'text', value: trimmed };
-    case 'email':
-    case 'phone':
-    case 'url':
-      return trimmed === '' ? undefined : { type: 'string', value: trimmed };
-    default:
-      return 'skip';
-  }
-};
+import { COMPUTED_FIELD_TYPES } from '@colanode/ui/lib/databases';
+import {
+  CellRange,
+  ColumnInfo,
+  CopiedCells,
+  NAME_COL,
+  RangeMode,
+  RowEdits,
+  TableSize,
+  clearEdits,
+  copyCells,
+  dragToCell,
+  isCellInRanges,
+  normalizeNewLines,
+  parseTsv,
+  pasteCopiedEdits,
+  pasteTextEdits,
+  pressCell,
+  pressColumn,
+  pressRow,
+  rangeBounds,
+  selectionGrid,
+} from '@colanode/ui/lib/table-ranges';
 
 export const TableView = () => {
   const workspace = useWorkspace();
@@ -262,22 +240,49 @@ export const TableView = () => {
     [fill, setRecords, startFill, enterFill, isInFillRange]
   );
 
-  // --- cell-range selection (Ctrl + drag) -----------------------------------
-  const [anchor, setAnchor] = useState<CellPos | null>(null);
-  const [focus, setFocus] = useState<CellPos | null>(null);
-  const clipboardRef = useRef<{
-    values: (FieldValue | undefined)[][];
-    types: string[];
-    tsv: string;
-  } | null>(null);
+  // --- cell selection: several rectangles at once ----------------------------
+  // Ctrl (Cmd) + press starts a rectangle and keeps the ones already there,
+  // Shift with it stretches the last one, a press on a column header or on a
+  // row number takes the whole column or row. The rules are in
+  // lib/table-ranges; this only holds the state and talks to the page.
+  const [ranges, setRanges] = useState<CellRange[]>([]);
+  const rangesRef = useRef<CellRange[]>([]);
+  rangesRef.current = ranges;
+  const clipboardRef = useRef<CopiedCells | null>(null);
+  const canEditCells = database.canEdit && !database.isLocked;
 
-  // Start a range at a cell and drive it entirely from window pointer events,
-  // resolving the hovered cell via elementFromPoint + its data-cell-* markers.
-  // This is robust regardless of per-cell pointer-enter quirks.
-  const beginAt = useCallback((row: number, col: number) => {
-    setAnchor({ row, col });
-    setFocus({ row, col });
+  const tableSize = useCallback(
+    (): TableSize => ({
+      rowCount: recordsRef.current.length,
+      colCount: columnsRef.current.length,
+    }),
+    []
+  );
 
+  const columnInfos = useCallback(
+    (): ColumnInfo[] =>
+      columnsRef.current.map((column) => {
+        const field = column.field;
+        const options =
+          field.type === 'select' || field.type === 'multi_select'
+            ? field.options
+            : undefined;
+        return {
+          fieldId: field.id,
+          type: field.type,
+          optionNames: options
+            ? Object.fromEntries(
+                Object.entries(options).map(([id, option]) => [id, option.name])
+              )
+            : undefined,
+        };
+      }),
+    []
+  );
+
+  // A drag is followed from the window, resolving the cell under the pointer
+  // by its data-cell-* markers: robust whatever the cells do with the events.
+  const trackDrag = useCallback(() => {
     const onMove = (e: PointerEvent) => {
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const cell =
@@ -287,11 +292,18 @@ export const TableView = () => {
       if (!cell) {
         return;
       }
-      const r = Number(cell.getAttribute('data-cell-row'));
-      const c = Number(cell.getAttribute('data-cell-col'));
-      if (Number.isFinite(r) && Number.isFinite(c)) {
-        setFocus({ row: r, col: c });
+      const row = Number(cell.getAttribute('data-cell-row'));
+      const col = Number(cell.getAttribute('data-cell-col'));
+      if (!Number.isFinite(row) || !Number.isFinite(col)) {
+        return;
       }
+      setRanges((prev) => {
+        const last = prev[prev.length - 1];
+        if (!last || (last.focus.row === row && last.focus.col === col)) {
+          return prev;
+        }
+        return dragToCell(prev, { row, col });
+      });
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
@@ -301,122 +313,73 @@ export const TableView = () => {
     window.addEventListener('pointerup', onUp);
   }, []);
 
-  const clearRange = useCallback(() => {
-    setAnchor(null);
-    setFocus(null);
-  }, []);
-
-  const isCellSelected = useCallback(
-    (row: number, col: number) => {
-      if (!anchor || !focus) {
-        return false;
-      }
-      const r0 = Math.min(anchor.row, focus.row);
-      const r1 = Math.max(anchor.row, focus.row);
-      const c0 = Math.min(anchor.col, focus.col);
-      const c1 = Math.max(anchor.col, focus.col);
-      return row >= r0 && row <= r1 && col >= c0 && col <= c1;
+  const beginAt = useCallback(
+    (row: number, col: number, mode: RangeMode) => {
+      setRanges((prev) => pressCell(prev, { row, col }, mode));
+      trackDrag();
     },
-    [anchor, focus]
+    [trackDrag]
   );
 
-  const copyRange = useCallback(() => {
-    if (!anchor || !focus) {
-      return;
-    }
-    const records = recordsRef.current;
-    const cols = columnsRef.current;
-    const r0 = Math.min(anchor.row, focus.row);
-    const r1 = Math.max(anchor.row, focus.row);
-    const c0 = Math.min(anchor.col, focus.col);
-    const c1 = Math.max(anchor.col, focus.col);
-    const types: string[] = [];
-    for (let c = c0; c <= c1; c++) {
-      types.push(cols[c]?.field.type ?? '');
-    }
-    const values: (FieldValue | undefined)[][] = [];
-    const tsvRows: string[] = [];
-    for (let r = r0; r <= r1; r++) {
-      const row: (FieldValue | undefined)[] = [];
-      const text: string[] = [];
-      for (let c = c0; c <= c1; c++) {
-        const field = cols[c]?.field;
-        const v = field ? records[r]?.fields?.[field.id] : undefined;
-        row.push(v);
-        text.push(cellToText(v));
+  const selectColumn = useCallback(
+    (col: number, mode: RangeMode) => {
+      setRanges((prev) => pressColumn(prev, col, tableSize(), mode));
+    },
+    [tableSize]
+  );
+
+  const selectRow = useCallback(
+    (row: number, mode: RangeMode) => {
+      setRanges((prev) => pressRow(prev, row, tableSize(), mode));
+    },
+    [tableSize]
+  );
+
+  const clearRange = useCallback(() => setRanges([]), []);
+
+  const isCellSelected = useCallback(
+    (row: number, col: number) => isCellInRanges(ranges, row, col),
+    [ranges]
+  );
+
+  const selectedCount = useMemo(
+    () => selectionGrid(ranges, tableSize()).count,
+    [ranges, tableSize]
+  );
+
+  const readCell = useCallback(
+    (row: number, col: number): FieldValue | undefined => {
+      const record = recordsRef.current[row];
+      if (!record) {
+        return undefined;
       }
-      values.push(row);
-      tsvRows.push(text.join('\t'));
-    }
-    const tsv = tsvRows.join('\n');
-    clipboardRef.current = { values, types, tsv };
-    try {
-      void navigator.clipboard?.writeText(tsv);
-    } catch {
-      // clipboard may be unavailable; internal buffer still works
-    }
-  }, [anchor, focus]);
-
-  const pasteRange = useCallback(async () => {
-    if (!anchor) {
-      return;
-    }
-    if (!database.canEdit || database.isLocked) {
-      return;
-    }
-    const records = recordsRef.current;
-    const cols = columnsRef.current;
-    const startRow = Math.min(anchor.row, focus?.row ?? anchor.row);
-    const startCol = Math.min(anchor.col, focus?.col ?? anchor.col);
-    const buf = clipboardRef.current;
-
-    // Prefer the system clipboard when it holds an EXTERNAL grid (a paste from a
-    // spreadsheet / another app). We recognise our own copy by comparing to the
-    // buffer's TSV, in which case we keep the richer internal values below.
-    let external: string[][] | null = null;
-    try {
-      const text = await navigator.clipboard?.readText();
-      if (text && (text.includes('\t') || text.includes('\n'))) {
-        if (!buf || text.replace(/\r\n?/g, '\n') !== buf.tsv) {
-          external = parseTsv(text);
-        }
+      if (col === NAME_COL) {
+        return record.name ? { type: 'text', value: record.name } : undefined;
       }
-    } catch {
-      // Clipboard may reject (permissions/focus); fall back to the buffer.
-    }
+      const field = columnsRef.current[col]?.field;
+      return field ? record.fields?.[field.id] : undefined;
+    },
+    []
+  );
 
-    if (external) {
-      // Apply each row as ONE record mutation instead of one per cell: fewer
-      // optimistic transactions + sync operations, and a row's cells land
-      // atomically rather than as a burst of independent updates.
-      for (let i = 0; i < external.length; i++) {
-        const row = external[i];
-        const target = records[startRow + i];
-        if (!row || !target) {
-          continue;
-        }
-        const edits: Array<{ fieldId: string; value: FieldValue | undefined }> =
-          [];
-        for (let j = 0; j < row.length; j++) {
-          const targetField = cols[startCol + j]?.field;
-          if (!targetField) {
-            continue;
-          }
-          const coerced = coerceCell(row[j] ?? '', targetField.type);
-          if (coerced === 'skip') {
-            continue;
-          }
-          edits.push({ fieldId: targetField.id, value: coerced });
-        }
-        if (edits.length === 0) {
+  // One change per row, so the cells of a row land together and a large paste
+  // is a handful of sync operations rather than one per cell.
+  const applyEdits = useCallback(
+    (edits: RowEdits) => {
+      const records = recordsRef.current;
+      for (const [row, list] of edits) {
+        const target = records[row];
+        if (!target || list.length === 0) {
           continue;
         }
         workspace.collections.nodes.update(target.id, (draft) => {
           if (draft.type !== 'record') {
             return;
           }
-          for (const edit of edits) {
-            if (edit.value === undefined) {
+          for (const edit of list) {
+            if (edit.kind === 'name') {
+              draft.name = edit.text;
+            } else if (edit.value === undefined) {
               delete draft.fields[edit.fieldId];
             } else {
               draft.fields[edit.fieldId] = edit.value;
@@ -424,50 +387,66 @@ export const TableView = () => {
           }
         });
       }
+    },
+    [workspace]
+  );
+
+  const copyRange = useCallback(() => {
+    const grid = selectionGrid(rangesRef.current, tableSize());
+    if (grid.count === 0) {
       return;
     }
+    const copied = copyCells(grid, columnInfos(), readCell);
+    clipboardRef.current = copied;
+    try {
+      void navigator.clipboard?.writeText(copied.tsv);
+    } catch {
+      // clipboard may be unavailable; internal buffer still works
+    }
+  }, [tableSize, columnInfos, readCell]);
 
-    if (!buf) {
+  const pasteRange = useCallback(async () => {
+    const active = rangesRef.current[rangesRef.current.length - 1];
+    if (!active || !canEditCells) {
       return;
     }
-    for (let i = 0; i < buf.values.length; i++) {
-      const target = records[startRow + i];
-      if (!target) {
-        continue;
-      }
-      const edits: Array<{ fieldId: string; value: FieldValue | undefined }> =
-        [];
-      for (let j = 0; j < buf.types.length; j++) {
-        const targetField = cols[startCol + j]?.field;
-        if (!targetField || targetField.type !== buf.types[j]) {
-          continue;
-        }
-        const v = buf.values[i]?.[j];
-        edits.push({
-          fieldId: targetField.id,
-          value: v === undefined ? undefined : JSON.parse(JSON.stringify(v)),
-        });
-      }
-      if (edits.length === 0) {
-        continue;
-      }
-      workspace.collections.nodes.update(target.id, (draft) => {
-        if (draft.type !== 'record') {
-          return;
-        }
-        for (const edit of edits) {
-          if (edit.value === undefined) {
-            delete draft.fields[edit.fieldId];
-          } else {
-            draft.fields[edit.fieldId] = edit.value;
-          }
-        }
-      });
-    }
-  }, [anchor, focus, workspace, database]);
+    // The paste lands on the top-left corner of the last rectangle selected.
+    const bounds = rangeBounds(active);
+    const start = { row: bounds.r0, col: bounds.c0 };
+    const buf = clipboardRef.current;
 
+    // Prefer the system clipboard when it holds something else than our own
+    // copy (a paste from a spreadsheet or another app). Our own copy is
+    // recognised by its text, and then the richer internal values are used.
+    let external: string[][] | null = null;
+    try {
+      const text = await navigator.clipboard?.readText();
+      if (text && (!buf || normalizeNewLines(text) !== buf.tsv)) {
+        external = parseTsv(text);
+      }
+    } catch {
+      // Clipboard may reject (permissions/focus); fall back to the buffer.
+    }
+
+    if (external) {
+      applyEdits(pasteTextEdits(external, start, columnInfos(), tableSize()));
+    } else if (buf) {
+      applyEdits(pasteCopiedEdits(buf, start, columnInfos(), tableSize()));
+    }
+  }, [canEditCells, applyEdits, columnInfos, tableSize]);
+
+  const clearContents = useCallback(() => {
+    if (!canEditCells) {
+      return false;
+    }
+    const grid = selectionGrid(rangesRef.current, tableSize());
+    applyEdits(clearEdits(grid, columnInfos(), COMPUTED_FIELD_TYPES));
+    return true;
+  }, [canEditCells, applyEdits, columnInfos, tableSize]);
+
+  const hasRanges = ranges.length > 0;
   useEffect(() => {
-    if (!anchor || !focus) {
+    if (!hasRanges) {
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -483,25 +462,43 @@ export const TableView = () => {
       } else if (mod && e.key.toLowerCase() === 'v' && !editing) {
         e.preventDefault();
         void pasteRange();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !editing) {
+        e.preventDefault();
+        clearContents();
       } else if (e.key === 'Escape') {
         clearRange();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [anchor, focus, copyRange, pasteRange, clearRange]);
+  }, [hasRanges, copyRange, pasteRange, clearContents, clearRange]);
 
   const rangeValue = useMemo(
     () => ({
-      anchor,
-      focus,
-      isActive: !!(anchor && focus),
+      ranges,
+      isActive: ranges.length > 0,
+      count: selectedCount,
       beginAt,
-      extendTo: () => {},
+      selectColumn,
+      selectRow,
       isSelected: isCellSelected,
+      copy: copyRange,
+      clearContents,
+      canEdit: canEditCells,
       clear: clearRange,
     }),
-    [anchor, focus, beginAt, isCellSelected, clearRange]
+    [
+      ranges,
+      selectedCount,
+      beginAt,
+      selectColumn,
+      selectRow,
+      isCellSelected,
+      copyRange,
+      clearContents,
+      canEditCells,
+      clearRange,
+    ]
   );
 
   return (
@@ -524,7 +521,7 @@ export const TableView = () => {
             <ViewSearchBar />
             <div
               className={`mt-2 w-full min-w-full max-w-full overflow-auto pr-5 ${
-                fill || anchor ? 'select-none' : ''
+                fill || hasRanges ? 'select-none' : ''
               }`}
             >
               <TableViewHeader />
@@ -533,6 +530,7 @@ export const TableView = () => {
               <TableViewSummaryRow />
             </div>
             <TableSelectionBar />
+            <TableCellRangeBar />
           </Fragment>
         </TableCellRangeContext.Provider>
       </TableFillContext.Provider>
