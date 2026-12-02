@@ -91,6 +91,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
           <button
             type="button"
             onClick={() => canEdit && setIsEditing(true)}
+            data-testid={`table-row-name-${record.id}`}
             className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm"
           >
             {hasName ? (

@@ -357,7 +357,13 @@ export const View = ({ view }: ViewProps) => {
         closeFieldFilter: (fieldId: string) => {
           setOpenedFieldFilters((prev) => prev.filter((id) => id !== fieldId));
         },
-        createRecord: async (filters?: DatabaseViewFilterAttributes[]) => {
+        createRecord: async (
+          filters?: DatabaseViewFilterAttributes[],
+          options?: { open?: boolean }
+        ): Promise<string | null> => {
+          // A table adds a row without opening it; everything else opens the
+          // record it has just created.
+          const shouldOpen = options?.open !== false;
           // Seed the new record from the SAME filters the user currently sees
           // (personal-scope filters included via effectiveFilters), and
           // de-duplicate by field so a caller-passed filter (e.g. a board
@@ -416,7 +422,10 @@ export const View = ({ view }: ViewProps) => {
             };
 
             workspace.collections.nodes.insert(record);
-            openRecord(record.id);
+            if (shouldOpen) {
+              openRecord(record.id);
+            }
+            return record.id;
           };
 
           // When the database defines a default template, "New record" clones
@@ -424,24 +433,29 @@ export const View = ({ view }: ViewProps) => {
           // blank record. Falls back to a blank record if the template was
           // deleted or the clone fails, so record creation never dead-ends.
           if (database.defaultTemplateId) {
-            createFromTemplate({
-              input: {
-                type: 'record.template.create',
-                userId: workspace.userId,
-                templateId: database.defaultTemplateId,
-                fieldOverrides: fields,
-              },
-              onSuccess(output) {
-                openRecord(output.id);
-              },
-              onError() {
-                insertBlank();
-              },
+            const templateId = database.defaultTemplateId;
+            return new Promise<string | null>((resolve) => {
+              createFromTemplate({
+                input: {
+                  type: 'record.template.create',
+                  userId: workspace.userId,
+                  templateId,
+                  fieldOverrides: fields,
+                },
+                onSuccess(output) {
+                  if (shouldOpen) {
+                    openRecord(output.id);
+                  }
+                  resolve(output.id);
+                },
+                onError() {
+                  resolve(insertBlank());
+                },
+              });
             });
-            return;
           }
 
-          insertBlank();
+          return insertBlank();
         },
       }}
     >
