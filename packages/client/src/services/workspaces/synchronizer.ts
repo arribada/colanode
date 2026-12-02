@@ -3,6 +3,7 @@ import ms from 'ms';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { EventLoop } from '@colanode/client/lib/event-loop';
+import { yieldToEventLoop } from '@colanode/client/lib/turns';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { computeHealCursor } from '@colanode/client/services/workspaces/sync-guards';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -38,9 +39,6 @@ const MAX_HEAL_LOOKBACK = 5000n;
 
 // How many items of a batch are applied between two cursor saves.
 const CURSOR_SAVE_INTERVAL = 20;
-
-const yieldToEventLoop = () =>
-  new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 export class Synchronizer<TInput extends SynchronizerInput> {
   private readonly id: string;

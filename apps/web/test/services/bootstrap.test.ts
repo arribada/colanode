@@ -160,6 +160,70 @@ describe('services/bootstrap', () => {
       const parsed = JSON.parse(savedData);
       expect(parsed.version).toBe('3.0.0');
     });
+
+    it('does not rewrite a file that already holds this version', async () => {
+      fs = new MockFileSystem({
+        'bootstrap.json': JSON.stringify({ version: '5.0.0' }),
+      });
+      const write = vi.spyOn(fs, 'writeFile');
+
+      const service = await WebBootstrapService.create(pathService, fs as any);
+      await service.updateVersion('5.0.0');
+
+      expect(write).not.toHaveBeenCalled();
+      expect(service.version).toBe('5.0.0');
+    });
+
+    it('writes the file on a first start, even for the default version', async () => {
+      // No file yet: the service already answers the running version, but the
+      // file has to exist for the next start not to be taken for a fresh one.
+      const write = vi.spyOn(fs, 'writeFile');
+
+      const service = await WebBootstrapService.create(pathService, fs as any);
+      expect(service.version).toBe(build.version);
+      await service.updateVersion(build.version);
+
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(fs.hasFile('bootstrap.json')).toBe(true);
+    });
+
+    it('writes once, then leaves the file alone on later identical calls', async () => {
+      const write = vi.spyOn(fs, 'writeFile');
+      const service = await WebBootstrapService.create(pathService, fs as any);
+
+      await service.updateVersion('6.0.0');
+      await service.updateVersion('6.0.0');
+      await service.updateVersion('6.0.0');
+
+      expect(write).toHaveBeenCalledTimes(1);
+    });
+
+    it('rewrites a file that cannot be read, whatever the version', async () => {
+      fs = new MockFileSystem({
+        'bootstrap.json': 'invalid{json}here',
+      });
+      const write = vi.spyOn(fs, 'writeFile');
+
+      const service = await WebBootstrapService.create(pathService, fs as any);
+      await service.updateVersion(build.version);
+
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fs.getFileAsString('bootstrap.json')).version).toBe(
+        build.version
+      );
+    });
+
+    it('rewrites a file that holds no version', async () => {
+      fs = new MockFileSystem({
+        'bootstrap.json': JSON.stringify({}),
+      });
+      const write = vi.spyOn(fs, 'writeFile');
+
+      const service = await WebBootstrapService.create(pathService, fs as any);
+      await service.updateVersion(build.version);
+
+      expect(write).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('version getter', () => {

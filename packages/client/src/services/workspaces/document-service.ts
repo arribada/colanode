@@ -13,6 +13,7 @@ import {
   applyMentionUpdates,
   checkMentionChanges,
 } from '@colanode/client/lib/mentions';
+import { forEachInTurns } from '@colanode/client/lib/turns';
 import { fetchNodeTree } from '@colanode/client/lib/utils';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -736,9 +737,15 @@ export class DocumentService {
 
         revision = revision ?? page.revision;
 
-        for (const item of page.items) {
-          await this.syncServerDocumentUpdate(item);
-        }
+        // In turns, not in one go: a page is up to 25 documents, and applied
+        // without a pause it kept the worker deaf for seconds at a time. A
+        // reload in the middle of a first sync then spent half a minute on
+        // "loading your workspace", because every file or network step of
+        // the start had to wait for a whole page, and so did every query of
+        // the page once it was up.
+        await forEachInTurns(page.items, (item) =>
+          this.syncServerDocumentUpdate(item)
+        );
 
         if (!page.next) {
           break;
