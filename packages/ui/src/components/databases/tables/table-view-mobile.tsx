@@ -16,12 +16,17 @@ import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 
-// Mobile rendering of a `table` layout. The desktop grid scrolls
-// horizontally which is painful on a phone, so here each record is a
-// self-contained card that stacks its name + visible field values
-// vertically -- no lateral scrolling. Wired exactly like the list /
-// gallery bodies (same records query + infinite scroll + record
-// provider), only the per-record presentation differs.
+// Rendering of a `table` layout in a narrow window (a phone, or a desktop
+// window under the `md` breakpoint). The desktop grid scrolls horizontally,
+// which is painful there, so each record is a self-contained card: its name,
+// then one line per visible field -- no lateral scrolling. Wired exactly
+// like the list / gallery bodies (same records query + infinite scroll +
+// record provider), only the per-record presentation differs.
+//
+// The cards go two abreast once the view itself is 40rem wide, which is the
+// case of a half-screen desktop window but not of a phone. It follows the
+// width of the view, not of the window, so a database embedded in a narrow
+// column of a page stays on one column.
 export const TableViewMobile = () => {
   const workspace = useWorkspace();
   const database = useDatabase();
@@ -43,25 +48,29 @@ export const TableViewMobile = () => {
         </div>
       </div>
       <ViewSearchBar />
-      <div className="mt-2 flex w-full flex-col gap-2 pb-4">
-        {isLoading && records.length === 0
-          ? [0, 1, 2, 3].map((card) => (
-              <Skeleton key={card} className="h-24 w-full rounded-lg" />
-            ))
-          : null}
+      <div className="@container mt-2 flex w-full flex-col gap-2 pb-4">
         {!isLoading && records.length === 0 && (
           <EmptyDatabaseState className="rounded-lg border" />
         )}
-        {records.map((record) => {
-          const role =
-            extractNodeRole(record, workspace.userId) ?? database.role;
+        {(isLoading || records.length > 0) && (
+          <div className="grid grid-cols-1 gap-2 @[40rem]:grid-cols-2">
+            {isLoading && records.length === 0
+              ? [0, 1, 2, 3].map((card) => (
+                  <Skeleton key={card} className="h-24 w-full rounded-lg" />
+                ))
+              : null}
+            {records.map((record) => {
+              const role =
+                extractNodeRole(record, workspace.userId) ?? database.role;
 
-          return (
-            <RecordProvider key={record.id} record={record} role={role}>
-              <TableViewMobileCard />
-            </RecordProvider>
-          );
-        })}
+              return (
+                <RecordProvider key={record.id} record={record} role={role}>
+                  <TableViewMobileCard />
+                </RecordProvider>
+              );
+            })}
+          </div>
+        )}
         <TableViewMobileCreateCard />
         <InView
           rootMargin="200px"
