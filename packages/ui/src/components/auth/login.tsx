@@ -10,6 +10,7 @@ import { OidcLogin } from '@colanode/ui/components/auth/oidc-login';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useAuth } from '@colanode/ui/contexts/auth';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
+import { whenWorkspaceKnown } from '@colanode/ui/routes/utils';
 
 type LoginState =
   | {
@@ -52,9 +53,12 @@ export const Login = () => {
       onSuccess(output) {
         if (output.type === 'success') {
           if (output.workspaces.length > 0) {
-            navigate({
-              to: '/workspace/$userId',
-              params: { userId: output.workspaces[0]!.user.id },
+            const userId = output.workspaces[0]!.user.id;
+            whenWorkspaceKnown(userId).then(() => {
+              navigate({
+                to: '/workspace/$userId',
+                params: { userId },
+              });
             });
           } else {
             navigate({ to: '/create' });
@@ -88,9 +92,12 @@ export const Login = () => {
       onSuccess(output: LoginOutput) {
         if (output.type === 'success') {
           if (output.workspaces.length > 0) {
-            navigate({
-              to: '/workspace/$userId',
-              params: { userId: output.workspaces[0]!.user.id },
+            const userId = output.workspaces[0]!.user.id;
+            whenWorkspaceKnown(userId).then(() => {
+              navigate({
+                to: '/workspace/$userId',
+                params: { userId },
+              });
             });
           } else {
             navigate({ to: '/create' });
@@ -119,9 +126,12 @@ export const Login = () => {
       onSuccess(output) {
         if (output.type === 'success') {
           if (output.workspaces.length > 0) {
-            navigate({
-              to: '/workspace/$userId',
-              params: { userId: output.workspaces[0]!.user.id },
+            const userId = output.workspaces[0]!.user.id;
+            whenWorkspaceKnown(userId).then(() => {
+              navigate({
+                to: '/workspace/$userId',
+                params: { userId },
+              });
             });
           } else {
             navigate({ to: '/create' });
@@ -169,7 +179,9 @@ export const Login = () => {
             <OidcLogin
               context="login"
               disabled={
-                isEmailLoginPending || isEmailVerifyPending || isGoogleLoginPending
+                isEmailLoginPending ||
+                isEmailVerifyPending ||
+                isGoogleLoginPending
               }
             />
             <Button

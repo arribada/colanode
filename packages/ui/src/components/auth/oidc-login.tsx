@@ -8,6 +8,7 @@ import { useApp } from '@colanode/ui/contexts/app';
 import { useAuth } from '@colanode/ui/contexts/auth';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import { OIDC_STATE_STORAGE_KEY } from '@colanode/ui/lib/oidc';
+import { whenWorkspaceKnown } from '@colanode/ui/routes/utils';
 
 interface OidcLoginProps {
   context: 'login' | 'register';
@@ -86,10 +87,13 @@ export const OidcLogin = ({ context, disabled }: OidcLoginProps) => {
         }
 
         if (output.workspaces.length > 0) {
-          navigate({
-            to: '/workspace/$userId',
-            params: { userId: output.workspaces[0]!.user.id },
-            replace: true,
+          const userId = output.workspaces[0]!.user.id;
+          whenWorkspaceKnown(userId).then(() => {
+            navigate({
+              to: '/workspace/$userId',
+              params: { userId },
+              replace: true,
+            });
           });
         } else {
           navigate({ to: '/create', replace: true });
