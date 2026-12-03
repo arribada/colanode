@@ -13,7 +13,7 @@ import {
   applyMentionUpdates,
   checkMentionChanges,
 } from '@colanode/client/lib/mentions';
-import { forEachInTurns } from '@colanode/client/lib/turns';
+import { forEachInTurns, walkAhead } from '@colanode/client/lib/turns';
 import { fetchNodeTree } from '@colanode/client/lib/utils';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -743,8 +743,14 @@ export class DocumentService {
         // "loading your workspace", because every file or network step of
         // the start had to wait for a whole page, and so did every query of
         // the page once it was up.
-        await forEachInTurns(page.items, (item) =>
-          this.syncServerDocumentUpdate(item)
+        //
+        // It goes ahead of the streams while it does: they only move while
+        // the next page is on its way, as they did before, so the documents
+        // are not slowed by the turns given to the page.
+        await walkAhead(() =>
+          forEachInTurns(page.items, (item) =>
+            this.syncServerDocumentUpdate(item)
+          )
         );
 
         if (!page.next) {

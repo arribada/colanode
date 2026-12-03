@@ -3,7 +3,7 @@ import ms from 'ms';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { EventLoop } from '@colanode/client/lib/event-loop';
-import { yieldToEventLoop } from '@colanode/client/lib/turns';
+import { afterWalksAhead, yieldToEventLoop } from '@colanode/client/lib/turns';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { computeHealCursor } from '@colanode/client/services/workspaces/sync-guards';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -172,6 +172,10 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         // lists) queued behind the whole batch, for minutes on a first sync
         // of large pages. Yield between items so queries get answered.
         await yieldToEventLoop();
+
+        // A space being handed over goes first: wait for its page of
+        // documents to be applied before taking the next item.
+        await afterWalksAhead();
 
         // Persist progress along the way, so a tab closed mid-batch does not
         // restart the same slow batch from scratch next time. Not while
