@@ -3,6 +3,11 @@ import { Fragment, useLayoutEffect, useRef, useState } from 'react';
 import { LocalNode } from '@colanode/client/types';
 import { NodeBreadcrumbItem } from '@colanode/ui/components/nodes/node-breadcrumb-item';
 import {
+  hasBreadcrumbChildren,
+  NodeBreadcrumbSwitcher,
+  useBreadcrumbChildren,
+} from '@colanode/ui/components/nodes/node-breadcrumb-switcher';
+import {
   Breadcrumb,
   BreadcrumbEllipsis,
   BreadcrumbItem,
@@ -87,6 +92,28 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
 
   const { head, hidden, tail } = splitBreadcrumb(nodes, overflowing);
 
+  // A chevron after the last item leads into its sub-pages, when it has any.
+  const last = nodes[nodes.length - 1];
+  const lastCanList = !!last && hasBreadcrumbChildren(last);
+  const { children: lastChildren } = useBreadcrumbChildren(
+    last?.id ?? '',
+    lastCanList
+  );
+  const showChildren = lastCanList && lastChildren.length > 0;
+
+  // The chevron in front of nodes[index] lists its parent's children, so it
+  // switches to a sibling. Under a database the children are records, which
+  // are not listed, so that chevron stays a plain separator.
+  const chevronBefore = (index: number) => {
+    const parent = nodes[index - 1];
+    const current = nodes[index];
+    return parent && current && hasBreadcrumbChildren(parent) ? (
+      <NodeBreadcrumbSwitcher parent={parent} currentId={current.id} />
+    ) : (
+      <BreadcrumbSeparator />
+    );
+  };
+
   return (
     // overflow-hidden: the invisible measuring copy below is as wide as the
     // whole path, and the header row around it scrolls sideways otherwise.
@@ -95,13 +122,13 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
         <BreadcrumbList className="flex-nowrap overflow-hidden">
           {head.map((item, index) => (
             <Fragment key={item.id}>
-              {index > 0 && <BreadcrumbSeparator />}
+              {index > 0 && chevronBefore(index)}
               <BreadcrumbLink node={item} />
             </Fragment>
           ))}
           {hidden.length > 0 && (
             <Fragment>
-              <BreadcrumbSeparator />
+              {chevronBefore(head.length)}
               <BreadcrumbItem>
                 <Popover open={moreOpen} onOpenChange={setMoreOpen}>
                   <PopoverTrigger
@@ -177,12 +204,13 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
               </BreadcrumbItem>
             </Fragment>
           )}
-          {tail.map((item) => (
+          {tail.map((item, i) => (
             <Fragment key={item.id}>
-              <BreadcrumbSeparator />
+              {chevronBefore(nodes.length - tail.length + i)}
               <BreadcrumbLink node={item} />
             </Fragment>
           ))}
+          {showChildren && last && <NodeBreadcrumbSwitcher parent={last} />}
         </BreadcrumbList>
       </Breadcrumb>
       <div
@@ -199,6 +227,7 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
               </BreadcrumbItem>
             </Fragment>
           ))}
+          {showChildren && <BreadcrumbSeparator />}
         </BreadcrumbList>
       </div>
     </div>
