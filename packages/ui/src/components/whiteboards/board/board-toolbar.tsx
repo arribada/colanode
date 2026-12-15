@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  Bold,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
@@ -12,6 +13,7 @@ import {
   Eye,
   EyeOff,
   FileCode,
+  Italic,
   Frame,
   Hand,
   Highlighter,
@@ -32,10 +34,12 @@ import {
   Smile,
   Spline,
   Square,
+  Strikethrough,
   Sticker,
   StickyNote,
   Trash2,
   Type,
+  Underline,
   Undo2,
   Upload,
   Vote,
@@ -70,6 +74,10 @@ import {
 import { emojiFromUnified } from '@colanode/ui/lib/board/emoji';
 import { BOARD_SHAPES } from '@colanode/ui/lib/board/shapes';
 import { BOARD_TEMPLATES } from '@colanode/ui/lib/board/templates';
+import {
+  TextFormat,
+  TextFormatKey,
+} from '@colanode/ui/lib/board/text-format';
 import { cn } from '@colanode/ui/lib/utils';
 
 
@@ -415,6 +423,9 @@ interface BoardToolbarProps {
   fontSize: number;
   onFontDelta: (delta: number) => void;
   onFontAuto: (auto: boolean) => void;
+  // Bold / italic / underline / strike-through of the selected labels.
+  textFormat: TextFormat;
+  onTextFormat: (key: TextFormatKey) => void;
   // Connector routing toggle (shown only when the selection is connector(s)).
   // `connectorRouting` reflects the first selected connector; the setter writes
   // `connector.routing` on every selected connector (not the shared style).
@@ -497,6 +508,8 @@ export const BoardToolbar = ({
   fontSize,
   onFontDelta,
   onFontAuto,
+  textFormat,
+  onTextFormat,
   connectorContext,
   connectorRouting,
   onConnectorRouting,
@@ -1357,6 +1370,37 @@ export const BoardToolbar = ({
                 active={style.textColor}
                 onPick={(hex) => onStyleChange({ textColor: hex })}
               />
+
+              {fontControlsVisible && (
+                <div className="flex items-center gap-1">
+                  <span className="pr-1 text-xs text-muted-foreground">
+                    Style
+                  </span>
+                  {(
+                    [
+                      ['bold', Bold, 'Bold (Ctrl+B)'],
+                      ['italic', Italic, 'Italic (Ctrl+I)'],
+                      ['underline', Underline, 'Underline (Ctrl+U)'],
+                      ['strikethrough', Strikethrough, 'Strike through'],
+                    ] as const
+                  ).map(([key, Icon, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      title={label}
+                      aria-label={label}
+                      aria-pressed={textFormat[key]}
+                      onClick={() => onTextFormat(key)}
+                      className={cn(
+                        'rounded-md p-1.5 hover:bg-accent',
+                        textFormat[key] && 'bg-primary/10 text-primary'
+                      )}
+                    >
+                      <Icon className="size-3.5" />
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="flex items-center gap-1">
                 <span className="pr-1 text-xs text-muted-foreground">

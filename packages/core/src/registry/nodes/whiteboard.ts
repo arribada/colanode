@@ -99,6 +99,11 @@ export const boardElementStyleSchema = z.object({
   fontAuto: z.boolean().optional(),
   color: z.string().optional(),
   fontWeight: z.string().optional(),
+  // The Text panel's I / U / S buttons. Bold has no field of its own: it is
+  // `fontWeight`, which templates and imports were already writing.
+  fontStyle: z.enum(['normal', 'italic']).optional(),
+  underline: z.boolean().optional(),
+  strikethrough: z.boolean().optional(),
   // 'mono' renders the label in a monospace face with its spacing kept, which
   // is what makes pasted code readable. Absent = the board's normal face.
   fontFamily: z.enum(['sans', 'mono']).optional(),

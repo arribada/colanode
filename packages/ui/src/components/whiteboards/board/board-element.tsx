@@ -30,6 +30,10 @@ import {
 import type { Point } from '@colanode/ui/lib/board/geometry';
 import { tallyPoll } from '@colanode/ui/lib/board/poll';
 import { boardShapePath } from '@colanode/ui/lib/board/shapes';
+import {
+  isBoldWeight,
+  textDecorationOf,
+} from '@colanode/ui/lib/board/text-format';
 import { getMentionNodeDisplay } from '@colanode/ui/lib/mentions';
 
 // The word that goes on a typed line. Short on purpose: it sits ON the line.
@@ -46,17 +50,21 @@ const MONO_FAMILY =
 // Rough monospace-ish average glyph width for greedy word wrapping. Exact
 // metrics are unnecessary — this only needs to look balanced on screen and
 // rasterize identically for PNG export (SVG <text>/<tspan>, no foreignObject).
-const avgCharWidth = (fontSize: number) => fontSize * 0.55;
+// Bold glyphs run about a tenth wider; without that a bold label wrapped as
+// if it were regular and its last word ran over the shape's edge.
+const avgCharWidth = (fontSize: number, bold = false) =>
+  fontSize * (bold ? 0.6 : 0.55);
 
 const wrapText = (
   text: string,
   maxWidth: number,
-  fontSize: number
+  fontSize: number,
+  bold = false
 ): string[] => {
   if (!text) {
     return [];
   }
-  const charW = avgCharWidth(fontSize);
+  const charW = avgCharWidth(fontSize, bold);
   const maxChars = Math.max(1, Math.floor(maxWidth / charW));
   const lines: string[] = [];
   for (const paragraph of text.split('\n')) {
@@ -114,13 +122,14 @@ const fitFontSize = (
   boxW: number,
   boxH: number,
   padding: number,
-  ceiling: number
+  ceiling: number,
+  bold = false
 ): number => {
   const maxW = Math.max(20, boxW - padding * 2);
   const maxH = Math.max(12, boxH - padding * 2);
   const hi = Math.min(ceiling, Math.max(8, Math.floor(boxH)));
   for (let fs = hi; fs >= 8; fs--) {
-    const lines = wrapText(text, maxW, fs);
+    const lines = wrapText(text, maxW, fs, bold);
     if (lines.length * fs * 1.25 <= maxH) {
       return fs;
     }
@@ -133,13 +142,14 @@ const Label = ({ element, align = 'center', padding = 10 }: LabelProps) => {
   if (!text) {
     return null;
   }
+  const bold = isBoldWeight(element.style.fontWeight);
   const fontSize = element.style.fontAuto
-    ? fitFontSize(text, element.w, element.h, padding, 96)
+    ? fitFontSize(text, element.w, element.h, padding, 96, bold)
     : (element.style.fontSize ?? 15);
   const color = element.style.color ?? '#1f2937';
   const fontWeight = element.style.fontWeight ?? 'normal';
   const maxWidth = Math.max(20, element.w - padding * 2);
-  const lines = wrapText(text, maxWidth, fontSize);
+  const lines = wrapText(text, maxWidth, fontSize, bold);
   const lineHeight = fontSize * 1.25;
   const totalHeight = lines.length * lineHeight;
 
@@ -172,6 +182,8 @@ const Label = ({ element, align = 'center', padding = 10 }: LabelProps) => {
       fill={color}
       fontSize={fontSize}
       fontWeight={fontWeight}
+      fontStyle={element.style.fontStyle}
+      textDecoration={textDecorationOf(element.style)}
       textAnchor={textAnchor}
       fontFamily={
         element.style.fontFamily === 'mono' ? MONO_FAMILY : SANS_FAMILY
@@ -857,6 +869,8 @@ export const BoardElementView = ({
               textAnchor="middle"
               fontSize={labelFontSize}
               fontWeight={labelWeight}
+              fontStyle={style.fontStyle}
+              textDecoration={textDecorationOf(style)}
               fill={labelColor}
               fontFamily={labelFamily}
             >
@@ -1105,6 +1119,8 @@ export const BoardElementView = ({
           y={element.y - 8}
           fontSize={element.style.fontSize ?? 13}
           fontWeight={element.style.fontWeight ?? '600'}
+          fontStyle={element.style.fontStyle}
+          textDecoration={textDecorationOf(element.style)}
           fill={element.style.color ?? '#64748b'}
           fontFamily={
             element.style.fontFamily === 'mono' ? MONO_FAMILY : SANS_FAMILY

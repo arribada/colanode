@@ -132,6 +132,14 @@ import {
 } from '@colanode/ui/lib/board/png';
 import { togglePollVote } from '@colanode/ui/lib/board/poll';
 import { getTemplate } from '@colanode/ui/lib/board/templates';
+import {
+  nextTextFormatValue,
+  textDecorationOf,
+  textFormatOf,
+  TextFormat,
+  TextFormatKey,
+  withTextFormat,
+} from '@colanode/ui/lib/board/text-format';
 import { resolveWheelOwner } from '@colanode/ui/lib/board/wheel';
 import { presenceColor } from '@colanode/ui/lib/presence';
 import { printHtmlDocument } from '@colanode/ui/lib/print';
@@ -2993,6 +3001,16 @@ export const WhiteboardCanvas = ({
         duplicateSelection();
         return;
       }
+      if (meta && !e.shiftKey && !e.altKey) {
+        const formatKey = (
+          { b: 'bold', i: 'italic', u: 'underline' } as const
+        )[e.key.toLowerCase() as 'b' | 'i' | 'u'];
+        if (formatKey) {
+          e.preventDefault();
+          onTextFormat(formatKey);
+          return;
+        }
+      }
       // Ctrl/Cmd+V pastes the board's own element clipboard. The OS `paste`
       // event only fires this when the pointer happens to hover the board, so
       // copy-then-paste silently did nothing once the mouse had moved away;
@@ -3463,6 +3481,23 @@ export const WhiteboardCanvas = ({
 
   const onFontAuto = (auto: boolean) => {
     applyFontToSelection((s) => ({ ...s, fontAuto: auto }));
+  };
+
+  // B / I / U / S: one value for the whole selection, read before writing, so
+  // a mixed selection ends up uniform rather than each element flipping.
+  const onTextFormat = (key: TextFormatKey) => {
+    const styles = selectionRef.current
+      .map((id) => sceneRef.current[id])
+      .filter(
+        (el): el is BoardElement =>
+          !!el && TEXT_CAPABLE_TYPES.includes(el.type)
+      )
+      .map((el) => el.style);
+    if (styles.length === 0) {
+      return;
+    }
+    const on = nextTextFormatValue(styles, key);
+    applyFontToSelection((s) => withTextFormat(s, key, on));
   };
 
   // ----- insert a template into the current board --------------------------
@@ -4737,6 +4772,15 @@ export const WhiteboardCanvas = ({
   const fontControlsVisible = canEdit && selectedTextEls.length > 0;
   const fontAutoState = selectedTextEls[0]?.style.fontAuto ?? false;
   const fontSizeState = selectedTextEls[0]?.style.fontSize ?? 15;
+  // A button shows as pressed only when the whole selection has the format,
+  // which is also when pressing it turns the format off.
+  const textFormatState = Object.fromEntries(
+    (['bold', 'italic', 'underline', 'strikethrough'] as const).map((k) => [
+      k,
+      selectedTextEls.length > 0 &&
+        selectedTextEls.every((el) => textFormatOf(el.style)[k]),
+    ])
+  ) as TextFormat;
 
   // The single selected shape that should show quick-connect "+" handles.
   const quickConnectSource =
@@ -5882,6 +5926,8 @@ export const WhiteboardCanvas = ({
         fontSize={fontSizeState}
         onFontDelta={onFontDelta}
         onFontAuto={onFontAuto}
+        textFormat={textFormatState}
+        onTextFormat={onTextFormat}
         connectorContext={connectorContext}
         connectorRouting={connectorRouting}
         onConnectorRouting={onConnectorRouting}
@@ -6015,6 +6061,9 @@ export const WhiteboardCanvas = ({
             width: Math.max(80, editingBox.w * viewport.zoom),
             height: Math.max(32, editingBox.h * viewport.zoom),
             fontSize: (editingEl.style.fontSize ?? 16) * viewport.zoom,
+            fontWeight: editingEl.style.fontWeight,
+            fontStyle: editingEl.style.fontStyle,
+            textDecoration: textDecorationOf(editingEl.style),
           }}
           value={editing.value}
           onChange={(e) => setEditing({ id: editing.id, value: e.target.value })}
