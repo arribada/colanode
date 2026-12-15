@@ -2,7 +2,7 @@
 // ABOUTME: items it switches to a sibling, after the last item it goes into a sub-page.
 import { eq, inArray, useLiveQuery } from '@tanstack/react-db';
 import { Check, ChevronRight } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
@@ -14,9 +14,9 @@ import {
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import { getMentionNodeDisplay } from '@colanode/ui/lib/mentions';
 import {
-  isSidebarNodeType,
   orderSiblings,
   SIDEBAR_NODE_TYPES,
 } from '@colanode/ui/lib/sibling-order';
@@ -25,14 +25,6 @@ import { cn } from '@colanode/ui/lib/utils';
 // What a page tree holds. Records are rows of their database, not pages, and
 // a database can hold thousands; channels and chats live in the chat panel.
 const MENU_TYPES = ['page', 'database', 'folder', 'whiteboard'];
-
-// Asked for with the sidebar's types alone, this query is a subset of the
-// sidebar's own, and the on-demand node collection then skips loading it as
-// already covered. The sidebar loaded at start-up, before sync had finished,
-// so siblings that arrived later were missing from the menu. Asking for files
-// too makes it a query of its own (the page's Sub-pages list does the same);
-// they are dropped again before ordering.
-const QUERY_TYPES = [...SIDEBAR_NODE_TYPES, 'file'];
 
 /** Whether a node's children can be listed in a breadcrumb menu. */
 export const hasBreadcrumbChildren = (node: LocalNode): boolean =>
@@ -51,18 +43,15 @@ export const useBreadcrumbChildren = (parentId: string, enabled: boolean) => {
         ? q
             .from({ nodes: workspace.collections.nodes })
             .where(({ nodes }) => eq(nodes.parentId, parentId))
-            .where(({ nodes }) => inArray(nodes.type, QUERY_TYPES))
+            .where(({ nodes }) => inArray(nodes.type, SIDEBAR_NODE_TYPES))
         : undefined,
     [workspace.userId, parentId, enabled]
   );
   const children = useMemo(
     () =>
-      orderSiblings(
-        ((query.data ?? []) as LocalNode[]).filter((node) =>
-          isSidebarNodeType(node.type)
-        ),
-        new Map()
-      ).filter((node) => MENU_TYPES.includes(node.type)),
+      orderSiblings([...((query.data ?? []) as LocalNode[])], new Map()).filter(
+        (node) => MENU_TYPES.includes(node.type)
+      ),
     [query.data]
   );
   return { children, isLoading: enabled && query.isLoading };
@@ -77,12 +66,27 @@ const ChildList = ({
   currentId?: string;
   onPick: () => void;
 }) => {
+  const workspace = useWorkspace();
   const { children, isLoading } = useBreadcrumbChildren(parentId, true);
+  const fetchChildren = useMutation();
+  const [fetching, setFetching] = useState(true);
+
+  // A client still in its first sync streams the workspace oldest first, and
+  // opening a page only fetches that page and its own children, so the
+  // siblings of the page on screen can be missing for minutes (a phone pays
+  // this on every visit). Ask the server for this parent's children now.
+  useEffect(() => {
+    fetchChildren.mutate({
+      input: { type: 'node.fetch', userId: workspace.userId, nodeId: parentId },
+      onSuccess: () => setFetching(false),
+      onError: () => setFetching(false),
+    });
+  }, [parentId, workspace.userId]);
 
   if (children.length === 0) {
     return (
       <p className="px-2 py-1.5 text-sm text-muted-foreground">
-        {isLoading ? 'Loading…' : 'No sub-pages'}
+        {isLoading || fetching ? 'Loading…' : 'No sub-pages'}
       </p>
     );
   }
@@ -116,6 +120,9 @@ const ChildList = ({
           </DropdownMenuItem>
         );
       })}
+      {fetching && (
+        <p className="px-2 py-1 text-xs text-muted-foreground">Loading…</p>
+      )}
     </>
   );
 };
