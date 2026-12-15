@@ -193,6 +193,7 @@ describe('summariseBoardScene', () => {
       elements: [],
       connectors: [],
       frames: [],
+      variables: [],
     });
   });
 });
@@ -390,5 +391,157 @@ describe('create_whiteboard + edit_whiteboard', () => {
     await expect(editWhiteboard(ctx, { id: wb.id })).rejects.toThrow(
       /Nothing to do/
     );
+  });
+});
+
+describe('board variables', () => {
+  it('computes tokens, variable chips and bound sizes when reading', () => {
+    const summary = summariseBoardScene(
+      {
+        t: element('t', 'rect', 'a1', { text: 'Cost {{cost | £, 0}}' }),
+        bar: element('bar', 'rect', 'a2', {
+          x: 0,
+          y: 100,
+          w: 40,
+          h: 50,
+          bindH: 'rev / 1000 * 3',
+        }),
+        chip: element('chip', 'variable', 'a3', { variableId: 'v3' }),
+        bad: element('bad', 'text', 'a4', { text: 'Total {{nope}} today' }),
+      },
+      new Map(),
+      {
+        userId: USER,
+        includeGeometry: true,
+        variables: {
+          v1: { name: 'units', value: 100, index: 'a1' },
+          v2: { name: 'price', value: 525, index: 'a2' },
+          v3: { name: 'rev', expression: 'units * price', unit: '£', index: 'a3' },
+          v4: { name: 'cost', value: 160, index: 'a4' },
+          v5: { name: 'a', expression: 'b + 1', index: 'a5' },
+          v6: { name: 'b', expression: 'a + 1', index: 'a6' },
+        },
+      }
+    );
+    const byId = new Map(summary.elements.map((e) => [e.id, e]));
+    expect(byId.get('t')).toMatchObject({
+      text: 'Cost {{cost | £, 0}}',
+      renderedText: 'Cost £160',
+    });
+    expect(byId.get('bar')?.bindH).toBe('rev / 1000 * 3');
+    expect(byId.get('bar')?.geometry?.h).toBeCloseTo(157.5);
+    expect(byId.get('bar')!.geometry!.y + byId.get('bar')!.geometry!.h).toBeCloseTo(150);
+    expect(byId.get('chip')?.renderedText).toBe('rev: £52,500');
+    expect(byId.get('bad')?.renderedText).toBe('Total #ERR today');
+    expect(summary.variables.map((v) => [v.name, v.value])).toEqual([
+      ['units', 100],
+      ['price', 525],
+      ['rev', 52500],
+      ['cost', 160],
+      ['a', '#CYCLE'],
+      ['b', '#CYCLE'],
+    ]);
+    expect(summary.variables[2]).toMatchObject({
+      expression: 'units * price',
+      display: '£52,500',
+    });
+  });
+
+  it('sets variables through edit_whiteboard and reads them back', async () => {
+    const account = await createAccount({ name: 'Vee' });
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const space = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const ctx = { userId: user.id, workspaceId: workspace.id };
+    const wb = await createWhiteboard(ctx, { parentId: space, name: 'Costs' });
+
+    const first = await editWhiteboard(ctx, {
+      id: wb.id,
+      variables: {
+        set: [
+          { name: 'cost', value: 160, unit: '£' },
+          { name: 'units', value: 100 },
+          { name: 'rev', expression: 'units * cost' },
+        ],
+      },
+      add: [
+        { type: 'rect', x: 0, y: 0, text: '{{cost | £, 0}}' },
+        { type: 'rect', x: 0, y: 200, h: 10, text: 'bar', bindH: 'rev / 1000' },
+        { type: 'variable', x: 300, y: 0, variableName: 'cost' },
+        { type: 'text', x: 0, y: 400, text: '{{missing}}' },
+      ],
+    });
+    expect(first.variables).toEqual({ set: ['cost', 'units', 'rev'], deleted: [] });
+    expect(first.warnings).toEqual([
+      expect.stringMatching(/\{\{missing\}\}: unknown variable "missing"/),
+    ]);
+
+    let board = await getWhiteboard(ctx, { id: wb.id, includeGeometry: true });
+    expect(board.elements[0]?.renderedText).toBe('£160');
+    expect(board.elements[1]?.geometry?.h).toBe(16);
+    expect(board.elements[2]?.renderedText).toBe('cost: £160');
+
+    await editWhiteboard(ctx, {
+      id: wb.id,
+      variables: { set: [{ name: 'cost', value: 145 }] },
+    });
+    board = await getWhiteboard(ctx, { id: wb.id, includeGeometry: true });
+    expect(board.variables.find((v) => v.name === 'cost')).toMatchObject({
+      value: 145,
+      unit: '£',
+    });
+    expect(board.elements[0]?.renderedText).toBe('£145');
+    expect(board.elements[1]?.geometry?.h).toBeCloseTo(14.5);
+    // The bar kept its baseline: it was 10 high at y = 200, so it ends at 210.
+    expect(board.elements[1]!.geometry!.y + board.elements[1]!.geometry!.h).toBeCloseTo(210);
+
+    await editWhiteboard(ctx, { id: wb.id, variables: { delete: ['units'] } });
+    board = await getWhiteboard(ctx, { id: wb.id });
+    expect(board.variables.find((v) => v.name === 'rev')).toMatchObject({
+      value: '#ERR',
+      error: 'unknown variable "units"',
+    });
+  });
+
+  it('refuses a formula that does not parse, naming what is wrong', async () => {
+    const account = await createAccount({ name: 'Wes' });
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const space = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const ctx = { userId: user.id, workspaceId: workspace.id };
+    const wb = await createWhiteboard(ctx, { parentId: space, name: 'Bad' });
+
+    await expect(
+      editWhiteboard(ctx, {
+        id: wb.id,
+        variables: { set: [{ name: 'rev', expression: 'units *' }] },
+      })
+    ).rejects.toThrow(/Variable "rev": the formula ends too early/);
+    await expect(
+      editWhiteboard(ctx, {
+        id: wb.id,
+        variables: { set: [{ name: '2fast', value: 1 }] },
+      })
+    ).rejects.toThrow(/Variable "2fast"/);
+    await expect(
+      editWhiteboard(ctx, {
+        id: wb.id,
+        add: [{ type: 'rect', ref: 'r', x: 0, y: 0, text: 'x {{1 +}}' }],
+      })
+    ).rejects.toThrow(/Added element r text: \{\{1 \+\}\}/);
   });
 });

@@ -27,28 +27,41 @@ import {
   boardElementStyleSchema,
   boardElementTypeSchema,
   boardSceneSchema,
+  BoardVariable,
+  boardVariableKey,
+  boardVariableSchema,
   CanCreateNodeContext,
   CanUpdateAttributesContext,
   CanUpdateDocumentContext,
   compareString,
+  createFormulaContext,
   DatabaseAttributes,
   extractNodeRole,
   FieldAttributes,
   FileAttributes,
   FileStatus,
   FieldValue,
+  formatFormulaValue,
+  FormulaContext,
+  formulaSyntaxError,
+  formulaTokenSyntaxErrors,
+  FormulaValue,
   generateFractionalIndex,
   generateId,
   getNodeModel,
+  hasFormulaTokens,
   hasNodeRole,
   IdType,
   isNodeTrashed,
+  isValidBoardVariableName,
   isSoftDeletableNodeType,
   NodeAttributes,
   NodeRole,
   NodeType,
   PageAttributes,
   RecordAttributes,
+  renderFormulaText,
+  resolveBoundBox,
   RichTextContent,
   WhiteboardAttributes,
   WorkspaceRole,
@@ -1813,6 +1826,14 @@ export interface BoardElementSummary {
   id: string;
   type: string;
   text?: string;
+  // The text as the board shows it, {{…}} tokens computed. Only when the
+  // text has tokens.
+  renderedText?: string;
+  // Width / height computed from a formula over the board's variables.
+  bindW?: string;
+  bindH?: string;
+  // For a `variable` element: the variable it shows.
+  variableId?: string;
   shape?: string;
   badge?: string;
   frameId?: string;
@@ -1828,6 +1849,7 @@ export interface BoardConnectorSummary {
   fromId?: string;
   toId?: string;
   label?: string;
+  renderedLabel?: string;
   kind?: string;
   arrowStart: boolean;
   arrowEnd: boolean;
@@ -1836,7 +1858,20 @@ export interface BoardConnectorSummary {
 export interface BoardFrameSummary {
   id: string;
   text: string;
+  renderedText?: string;
   childIds: string[];
+}
+
+export interface BoardVariableSummary {
+  id: string;
+  name: string;
+  // The computed value, or "#ERR" / "#CYCLE" with the reason in `error`.
+  value: FormulaValue;
+  display: string;
+  expression?: string;
+  unit?: string;
+  note?: string;
+  error?: string;
 }
 
 export interface BoardSceneSummary {
@@ -1846,6 +1881,7 @@ export interface BoardSceneSummary {
   elements: BoardElementSummary[];
   connectors: BoardConnectorSummary[];
   frames: BoardFrameSummary[];
+  variables: BoardVariableSummary[];
 }
 
 export interface GetWhiteboardResult extends BoardSceneSummary {
@@ -1865,6 +1901,11 @@ export interface EditWhiteboardResult {
   added: string[];
   updated: string[];
   deleted: string[];
+  // Names of the variables set and deleted.
+  variables?: { set: string[]; deleted: string[] };
+  // What saved but will not compute: unknown variables, cycles, text where
+  // a number is needed. The board shows these as #ERR / #CYCLE.
+  warnings?: string[];
 }
 
 export interface NodePathEntry {
@@ -2898,6 +2939,46 @@ export const boardNodeCardIds = (scene: unknown): string[] =>
     return element.type === 'nodeCard' && nodeId ? [nodeId] : [];
   });
 
+// The board's variables, read leniently: a row without a usable name is
+// skipped rather than failing the whole board.
+const readBoardVariables = (
+  raw: unknown
+): { id: string; variable: BoardVariable }[] => {
+  const rows: { id: string; variable: BoardVariable }[] = [];
+  for (const [id, value] of Object.entries(readObject(raw))) {
+    const parsed = boardVariableSchema.safeParse(value);
+    if (parsed.success && parsed.data.name) {
+      rows.push({ id, variable: parsed.data });
+    }
+  }
+  rows.sort(
+    (a, b) =>
+      compareString(a.variable.index ?? '', b.variable.index ?? '') ||
+      compareString(a.variable.name, b.variable.name)
+  );
+  return rows;
+};
+
+const summariseBoardVariables = (
+  rows: { id: string; variable: BoardVariable }[],
+  ctx: FormulaContext
+): BoardVariableSummary[] =>
+  rows.map(({ id, variable }) => {
+    const r = ctx.lookup(variable.name);
+    return {
+      id,
+      name: variable.name,
+      value: r.ok ? r.value : `#${r.error}`,
+      display: r.ok
+        ? formatFormulaValue(r.value, variable.unit ? { unit: variable.unit } : {})
+        : `#${r.error}`,
+      ...(variable.expression ? { expression: variable.expression } : {}),
+      ...(variable.unit ? { unit: variable.unit } : {}),
+      ...(variable.note ? { note: variable.note } : {}),
+      ...(r.ok ? {} : { error: r.reason }),
+    };
+  });
+
 // A board scene (whiteboard.ts boardElementSchema) read for a model: what each
 // element says and how elements relate, without the styling. Read leniently --
 // one malformed element, or a type a newer client added, must not hide the
@@ -2910,8 +2991,18 @@ export const summariseBoardScene = (
     userId: string;
     includeGeometry?: boolean;
     includeHidden?: boolean;
+    // The board's variables (`variables` / `boardVariables`), for {{…}}
+    // tokens and bound sizes.
+    variables?: unknown;
   }
 ): BoardSceneSummary => {
+  const variableRows = readBoardVariables(options.variables);
+  const formulas = createFormulaContext(variableRows.map((r) => r.variable));
+  const variableById = new Map(variableRows.map((r) => [r.id, r.variable]));
+  const rendered = (text: string | undefined): string | undefined =>
+    text && hasFormulaTokens(text)
+      ? renderFormulaText(text, formulas).text
+      : undefined;
   const visible: { id: string; z: string; raw: Record<string, unknown> }[] =
     [];
   for (const [key, value] of Object.entries(readObject(scene))) {
@@ -2946,11 +3037,13 @@ export const summariseBoardScene = (
       const connector = readObject(raw.connector);
       const startType = readText(connector.arrowStartType);
       const endType = readText(connector.arrowEndType);
+      const renderedLabel = rendered(readText(connector.label));
       connectors.push({
         id,
         ...(readText(connector.fromId) ? { fromId: connector.fromId as string } : {}),
         ...(readText(connector.toId) ? { toId: connector.toId as string } : {}),
         ...(readText(connector.label) ? { label: connector.label as string } : {}),
+        ...(renderedLabel !== undefined ? { renderedLabel } : {}),
         ...(readText(connector.kind) ? { kind: connector.kind as string } : {}),
         // As the canvas draws them: a head type outranks the older booleans,
         // and without either a line has no start head and an end head.
@@ -2961,15 +3054,53 @@ export const summariseBoardScene = (
     }
 
     if (type === 'frame') {
-      frames.push({ id, text: readText(raw.text) ?? '', childIds: [] });
+      const renderedText = rendered(readText(raw.text));
+      frames.push({
+        id,
+        text: readText(raw.text) ?? '',
+        ...(renderedText !== undefined ? { renderedText } : {}),
+        childIds: [],
+      });
       continue;
     }
 
     const summary: BoardElementSummary = { id, type };
-    for (const key of ['text', 'shape', 'badge', 'frameId', 'groupId'] as const) {
+    for (const key of [
+      'text',
+      'shape',
+      'badge',
+      'frameId',
+      'groupId',
+      'bindW',
+      'bindH',
+      'variableId',
+    ] as const) {
       const value = readText(raw[key]);
       if (value) {
         summary[key] = value;
+      }
+    }
+    const renderedText = rendered(summary.text);
+    if (renderedText !== undefined) {
+      summary.renderedText = renderedText;
+    }
+    if (type === 'variable') {
+      // What the chip on the board reads: name and value.
+      const variable = summary.variableId
+        ? variableById.get(summary.variableId)
+        : undefined;
+      if (variable) {
+        const r = formulas.lookup(variable.name);
+        summary.renderedText = `${variable.name}: ${
+          r.ok
+            ? formatFormulaValue(
+                r.value,
+                variable.unit ? { unit: variable.unit } : {}
+              )
+            : `#${r.error}`
+        }`;
+      } else {
+        summary.renderedText = 'Deleted variable';
       }
     }
     const mindmapParentId = readText(readObject(raw.mindmap).parentId);
@@ -2981,11 +3112,20 @@ export const summariseBoardScene = (
       const [x, y, w, h] = [raw.x, raw.y, raw.w, raw.h].map(readNumber);
       if (x !== undefined && y !== undefined && w !== undefined && h !== undefined) {
         const rotation = readNumber(raw.rotation);
+        // A bound size as the board draws it now, not as last saved.
+        const box =
+          summary.bindW || summary.bindH
+            ? resolveBoundBox(
+                { x, y, w, h },
+                { bindW: summary.bindW, bindH: summary.bindH },
+                formulas
+              )
+            : { x, y, w, h };
         summary.geometry = {
-          x,
-          y,
-          w,
-          h,
+          x: box.x,
+          y: box.y,
+          w: box.w,
+          h: box.h,
           ...(rotation !== undefined ? { rotation } : {}),
         };
       }
@@ -3017,7 +3157,13 @@ export const summariseBoardScene = (
       .map((element) => element.id);
   }
 
-  return { elementCount: visible.length, elements, connectors, frames };
+  return {
+    elementCount: visible.length,
+    elements,
+    connectors,
+    frames,
+    variables: summariseBoardVariables(variableRows, formulas),
+  };
 };
 
 export const getWhiteboard = async (
@@ -3025,7 +3171,12 @@ export const getWhiteboard = async (
   input: { id: string; includeGeometry?: boolean; includeHidden?: boolean }
 ): Promise<GetWhiteboardResult> => {
   const { node } = await requireAccessibleNode(input.id, ctx);
-  const attributes = node.attributes as { scene?: unknown; boardScene?: unknown };
+  const attributes = node.attributes as {
+    scene?: unknown;
+    boardScene?: unknown;
+    variables?: unknown;
+    boardVariables?: unknown;
+  };
 
   // A page or folder can open as a board too; it keeps its scene apart.
   const scene =
@@ -3047,6 +3198,10 @@ export const getWhiteboard = async (
       userId: ctx.userId,
       includeGeometry: input.includeGeometry,
       includeHidden: input.includeHidden,
+      variables:
+        node.type === 'whiteboard'
+          ? attributes.variables
+          : attributes.boardVariables,
     }),
   };
 };
@@ -3076,6 +3231,7 @@ const BOARD_ELEMENT_DEFAULT_SIZE: Record<
   icon: { w: 96, h: 96 },
   nodeCard: { w: 300, h: 260 },
   poll: { w: 260, h: 144 },
+  variable: { w: 200, h: 76 },
 };
 
 // The scene lives under a different key depending on the node: a whiteboard
@@ -3135,6 +3291,19 @@ export interface BoardElementAddInput {
   fileId?: string;
   icon?: string;
   connector?: BoardConnectorInput;
+  bindW?: string;
+  bindH?: string;
+  // For a `variable` element: the name of the variable it shows (one set
+  // in the same call is fine).
+  variableName?: string;
+}
+
+export interface BoardVariableSetInput {
+  name: string;
+  value?: number | string;
+  expression?: string;
+  unit?: string;
+  note?: string;
 }
 
 export interface BoardElementUpdateInput {
@@ -3153,6 +3322,8 @@ export interface BoardElementUpdateInput {
   frameId?: string | null;
   groupId?: string | null;
   connector?: BoardConnectorInput;
+  bindW?: string | null;
+  bindH?: string | null;
 }
 
 export const createWhiteboard = async (
@@ -3211,15 +3382,90 @@ export const editWhiteboard = async (
     add?: BoardElementAddInput[];
     update?: BoardElementUpdateInput[];
     delete?: string[];
+    variables?: { set?: BoardVariableSetInput[]; delete?: string[] };
   }
 ): Promise<EditWhiteboardResult> => {
   const adds = input.add ?? [];
   const updates = input.update ?? [];
   const deletes = input.delete ?? [];
-  if (adds.length === 0 && updates.length === 0 && deletes.length === 0) {
+  const variableSets = input.variables?.set ?? [];
+  const variableDeletes = input.variables?.delete ?? [];
+  if (
+    adds.length === 0 &&
+    updates.length === 0 &&
+    deletes.length === 0 &&
+    variableSets.length === 0 &&
+    variableDeletes.length === 0
+  ) {
     throw new WikiToolError(
-      'Nothing to do: pass at least one of add, update or delete.'
+      'Nothing to do: pass at least one of add, update, delete or variables.'
     );
+  }
+
+  // Syntax is checked before anything is written, and each error names the
+  // variable, element or token at fault.
+  for (const v of variableSets) {
+    if (!isValidBoardVariableName(v.name)) {
+      throw new WikiToolError(
+        `Variable "${v.name}": a name is letters, digits and _, not starting with a digit.`
+      );
+    }
+    if (v.value !== undefined && v.expression !== undefined) {
+      throw new WikiToolError(
+        `Variable "${v.name}": give a value or an expression, not both.`
+      );
+    }
+    if (v.expression !== undefined) {
+      const error = formulaSyntaxError(v.expression);
+      if (error) {
+        throw new WikiToolError(`Variable "${v.name}": ${error}.`);
+      }
+    }
+  }
+  const setKeys = new Set<string>();
+  for (const v of variableSets) {
+    const key = boardVariableKey(v.name);
+    if (setKeys.has(key)) {
+      throw new WikiToolError(
+        `Variable "${v.name}" is set twice in this call.`
+      );
+    }
+    setKeys.add(key);
+  }
+  const checkFormulaText = (
+    where: string,
+    text: string | null | undefined
+  ) => {
+    if (!text) {
+      return;
+    }
+    const errors = formulaTokenSyntaxErrors(text);
+    if (errors.length > 0) {
+      throw new WikiToolError(`${where}: ${errors[0]}.`);
+    }
+  };
+  const checkBinding = (where: string, src: string | null | undefined) => {
+    if (!src) {
+      return;
+    }
+    const error = formulaSyntaxError(src);
+    if (error) {
+      throw new WikiToolError(`${where}: ${error}.`);
+    }
+  };
+  adds.forEach((add, i) => {
+    const where = `Added element ${add.ref ?? `#${i + 1}`}`;
+    checkFormulaText(`${where} text`, add.text);
+    checkFormulaText(`${where} label`, add.connector?.label);
+    checkBinding(`${where} bindW`, add.bindW);
+    checkBinding(`${where} bindH`, add.bindH);
+  });
+  for (const patch of updates) {
+    const where = `Element ${patch.id}`;
+    checkFormulaText(`${where} text`, patch.text);
+    checkFormulaText(`${where} label`, patch.connector?.label);
+    checkBinding(`${where} bindW`, patch.bindW);
+    checkBinding(`${where} bindH`, patch.bindH);
   }
 
   const { tree, node } = await requireAccessibleNode(input.id, ctx);
@@ -3229,6 +3475,7 @@ export const editWhiteboard = async (
       `Node ${input.id} is a ${node.type}, which has no board to edit.`
     );
   }
+  const variablesKey = sceneKey === 'scene' ? 'variables' : 'boardVariables';
 
   const user = await fetchWorkspaceUser(ctx);
   const model = getNodeModel(node.type);
@@ -3263,6 +3510,9 @@ export const editWhiteboard = async (
     }
   }
   const newIds = new Set(addedIds);
+  // Same for new variables, so a retry reuses them.
+  const newVariableIds = variableSets.map(() => generateId(IdType.Node));
+  let warnings: string[] = [];
 
   const updated = await updateNode({
     nodeId: input.id,
@@ -3274,6 +3524,68 @@ export const editWhiteboard = async (
         ...((attrs[sceneKey] as Record<string, BoardElement> | undefined) ??
           {}),
       };
+      const variables: Record<string, BoardVariable> = {
+        ...((attrs[variablesKey] as Record<string, BoardVariable> | undefined) ??
+          {}),
+      };
+      const variableIdByName = () =>
+        new Map(
+          Object.entries(variables).map(([id, v]) => [
+            boardVariableKey(v.name),
+            id,
+          ])
+        );
+
+      // Variables first, so elements added below can show them.
+      for (const name of variableDeletes) {
+        const id = variableIdByName().get(boardVariableKey(name));
+        if (!id) {
+          throw new WikiToolError(`No variable named "${name}" on this board.`);
+        }
+        delete variables[id];
+      }
+      variableSets.forEach((v, i) => {
+        const existingId = variableIdByName().get(boardVariableKey(v.name));
+        const id = existingId ?? newVariableIds[i]!;
+        const next: BoardVariable = existingId
+          ? { ...variables[existingId]!, name: v.name }
+          : {
+              name: v.name,
+              index: generateFractionalIndex(
+                Object.values(variables).reduce<string | null>(
+                  (top, other) =>
+                    other.index && (top === null || other.index > top)
+                      ? other.index
+                      : top,
+                  null
+                ),
+                null
+              ),
+            };
+        if (v.expression !== undefined) {
+          next.expression = v.expression;
+          delete next.value;
+        } else if (v.value !== undefined) {
+          next.value = v.value;
+          delete next.expression;
+        } else if (!existingId) {
+          throw new WikiToolError(
+            `Variable "${v.name}": a new variable needs a value or an expression.`
+          );
+        }
+        for (const key of ['unit', 'note'] as const) {
+          const value = v[key];
+          if (value === undefined) {
+            continue;
+          }
+          if (value) {
+            next[key] = value;
+          } else {
+            delete next[key];
+          }
+        }
+        variables[id] = next;
+      });
 
       const resolveEnd = (
         plainId: string | undefined,
@@ -3352,6 +3664,23 @@ export const editWhiteboard = async (
         if (add.icon !== undefined) element.icon = add.icon;
         if (add.connector !== undefined)
           element.connector = buildConnector(add.connector);
+        if (add.bindW) element.bindW = add.bindW;
+        if (add.bindH) element.bindH = add.bindH;
+        if (add.variableName !== undefined) {
+          const variableId = variableIdByName().get(
+            boardVariableKey(add.variableName)
+          );
+          if (!variableId) {
+            throw new WikiToolError(
+              `Added element ${add.ref ?? `#${i + 1}`}: no variable named "${add.variableName}" on this board.`
+            );
+          }
+          element.variableId = variableId;
+        } else if (add.type === 'variable') {
+          throw new WikiToolError(
+            `Added element ${add.ref ?? `#${i + 1}`}: a variable element needs variableName.`
+          );
+        }
         const parsed = boardElementSchema.safeParse(element);
         if (!parsed.success) {
           throw new WikiToolError(
@@ -3396,6 +3725,17 @@ export const editWhiteboard = async (
             ...buildConnector(patch.connector),
           };
         }
+        for (const key of ['bindW', 'bindH'] as const) {
+          const value = patch[key];
+          if (value === undefined) {
+            continue;
+          }
+          if (value) {
+            next[key] = value;
+          } else {
+            delete next[key];
+          }
+        }
         const parsed = boardElementSchema.safeParse(next);
         if (!parsed.success) {
           throw new WikiToolError(
@@ -3405,11 +3745,52 @@ export const editWhiteboard = async (
         scene[patch.id] = parsed.data;
       }
 
+      // Bound sizes are stored computed, as the canvas stores them, and
+      // anything that will not compute is reported back.
+      const formulas = createFormulaContext(Object.values(variables));
+      warnings = [];
+      for (const v of Object.values(variables)) {
+        const r = formulas.lookup(v.name);
+        if (
+          !r.ok &&
+          (setKeys.has(boardVariableKey(v.name)) || r.error === 'CYCLE')
+        ) {
+          warnings.push(`Variable "${v.name}": #${r.error}, ${r.reason}.`);
+        }
+      }
+      const touched = new Set([...addedIds, ...updates.map((u) => u.id)]);
+      for (const [id, element] of Object.entries(scene)) {
+        if (element.bindW || element.bindH) {
+          const box = resolveBoundBox(element, element, formulas);
+          if (touched.has(id) || variableSets.length > 0 || variableDeletes.length > 0) {
+            scene[id] = { ...element, x: box.x, y: box.y, w: box.w, h: box.h };
+          }
+          if (touched.has(id)) {
+            box.errors.forEach((e) => warnings.push(`Element ${id} ${e}.`));
+          }
+        }
+        if (!touched.has(id)) {
+          continue;
+        }
+        for (const text of [element.text, element.connector?.label]) {
+          if (text && hasFormulaTokens(text)) {
+            for (const token of renderFormulaText(text, formulas).tokens) {
+              if (!token.ok) {
+                warnings.push(`Element ${id} ${token.raw}: ${token.reason}.`);
+              }
+            }
+          }
+        }
+      }
+
       const sceneParsed = boardSceneSchema.safeParse(scene);
       if (!sceneParsed.success) {
         throw new WikiToolError('The resulting board is not valid.');
       }
       attrs[sceneKey] = sceneParsed.data;
+      if (variableSets.length > 0 || variableDeletes.length > 0) {
+        attrs[variablesKey] = variables;
+      }
       return attributes;
     },
   });
@@ -3423,6 +3804,15 @@ export const editWhiteboard = async (
     added: addedIds,
     updated: updates.map((u) => u.id),
     deleted: deletes,
+    ...(input.variables
+      ? {
+          variables: {
+            set: variableSets.map((v) => v.name),
+            deleted: variableDeletes,
+          },
+        }
+      : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 };
 
@@ -4282,7 +4672,7 @@ const boardConnectorToolInput = z
 const boardElementAddToolInput = z
   .object({
     type: boardElementTypeSchema.describe(
-      'Element kind: sticky, rect, ellipse, diamond, text, connector, freehand, frame, mindmap, image, icon, nodeCard or poll.'
+      'Element kind: sticky, rect, ellipse, diamond, text, connector, freehand, frame, mindmap, image, icon, nodeCard, poll or variable (a chip showing one board variable; give variableName).'
     ),
     ref: z
       .string()
@@ -4303,7 +4693,9 @@ const boardElementAddToolInput = z
     text: z
       .string()
       .optional()
-      .describe('Label text (sticky, shapes, text, frame).'),
+      .describe(
+        'Label text (sticky, shapes, text, frame). May hold {{expression | format}} tokens computed from the board variables, e.g. {{cost | £, 0}}.'
+      ),
     shape: z
       .string()
       .optional()
@@ -4356,6 +4748,24 @@ const boardElementAddToolInput = z
       .describe(
         'For a connector element: its ends, arrow heads, label, routing and kind.'
       ),
+    bindW: z
+      .string()
+      .optional()
+      .describe(
+        'Width from a formula over the board variables, e.g. "units * 2". Grows right from the left edge.'
+      ),
+    bindH: z
+      .string()
+      .optional()
+      .describe(
+        'Height from a formula, e.g. "rev / 1000 * 3". Grows up from the bottom edge (y + h stays put), so bars on one baseline make a bar chart.'
+      ),
+    variableName: z
+      .string()
+      .optional()
+      .describe(
+        'For a variable element: the name of the variable it shows (one set in the same call is fine).'
+      ),
   })
   .describe('A new board element.');
 
@@ -4396,8 +4806,46 @@ const boardElementUpdateToolInput = z
     connector: boardConnectorToolInput
       .optional()
       .describe('Connector fields to merge (for a connector element).'),
+    bindW: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Width formula, or null / "" to size the element by hand again.'),
+    bindH: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Height formula, or null / "" to size the element by hand again.'),
   })
   .describe('A change to one existing element.');
+
+const boardVariableSetToolInput = z
+  .object({
+    name: z
+      .string()
+      .describe(
+        'Variable name: letters, digits and _, not starting with a digit; case does not matter. An existing name is updated, a new one is created.'
+      ),
+    value: z
+      .union([z.number(), z.string()])
+      .optional()
+      .describe('A plain value: a number (0.3 for 30%) or text.'),
+    expression: z
+      .string()
+      .optional()
+      .describe(
+        'A formula over other variables instead of a value: + - * / ( ), 30% = 0.3, round(x, n), min, max, sum, abs, floor, ceil, if(cond, a, b) with < <= > >= = !=.'
+      ),
+    unit: z
+      .string()
+      .optional()
+      .describe('Display unit, e.g. £, %, units. Empty string removes it.'),
+    note: z
+      .string()
+      .optional()
+      .describe('Free note. Empty string removes it.'),
+  })
+  .describe('A board variable to create or change.');
 
 const createWhiteboardInput = z.object({
   parentId: z
@@ -4427,6 +4875,21 @@ const editWhiteboardInput = z.object({
     .array(z.string())
     .optional()
     .describe('Ids of elements to remove from the board.'),
+  variables: z
+    .object({
+      set: z
+        .array(boardVariableSetToolInput)
+        .optional()
+        .describe('Variables to create or change, matched by name.'),
+      delete: z
+        .array(z.string())
+        .optional()
+        .describe('Names of variables to remove.'),
+    })
+    .optional()
+    .describe(
+      "The board's variables, read by {{…}} tokens in texts and by bindW / bindH."
+    ),
 });
 const moveNodeInput = z.object({
   id: z.string().describe('The node id to move.'),
@@ -4515,7 +4978,7 @@ export const wikiToolDefinitions: WikiToolDefinition[] = [
   defineTool({
     name: 'get_whiteboard',
     description:
-      "Read a whiteboard, or the board view of a page or folder, back to front: elements with their text, shape, badge, frame, group, mind-map parent, node cards (with the linked node's current name when you can read it) and images; connectors with their ends, label, kind and arrow heads; frames with the elements inside them. Read-only; other people's private elements are left out. Returns { id, name, type, elementCount, elements, connectors, frames }.",
+      "Read a whiteboard, or the board view of a page or folder, back to front: elements with their text, shape, badge, frame, group, mind-map parent, node cards (with the linked node's current name when you can read it) and images; connectors with their ends, label, kind and arrow heads; frames with the elements inside them; and the board variables with their computed values. A text holding {{expression | format}} tokens also comes back as renderedText (renderedLabel for a connector), as the board shows it; bindW / bindH are given when a size comes from a formula, and geometry is the computed box. Read-only; other people's private elements are left out. Returns { id, name, type, elementCount, elements, connectors, frames, variables: [{ id, name, value, display, expression?, unit?, note?, error? }] }.",
     inputSchema: getWhiteboardInput,
     run: getWhiteboard,
     action: (input, result) => ({
@@ -4539,7 +5002,7 @@ export const wikiToolDefinitions: WikiToolDefinition[] = [
   defineTool({
     name: 'edit_whiteboard',
     description:
-      'Edit a whiteboard by adding, updating and deleting elements in one call. add creates elements (sticky notes, rect/ellipse/diamond shapes, text, connectors, frames, freehand, mindmap nodes, images, icons, node cards, polls) -- each added element is placed on top, and you may give it a ref so a connector added in the same call points at it with fromRef/toRef, while existing elements are wired with fromId/toId. update patches elements by id (position, size, text, style, hidden, and so on). delete removes elements by id. Coordinates are scene units, matching get_whiteboard geometry. Returns { id, added, updated, deleted } listing the ids touched.',
+      'Edit a whiteboard by adding, updating and deleting elements in one call. add creates elements (sticky notes, rect/ellipse/diamond shapes, text, connectors, frames, freehand, mindmap nodes, images, icons, node cards, polls) -- each added element is placed on top, and you may give it a ref so a connector added in the same call points at it with fromRef/toRef, while existing elements are wired with fromId/toId. update patches elements by id (position, size, text, style, hidden, and so on). delete removes elements by id. variables.set creates or changes board variables by name (a value, or an expression over other variables) and variables.delete removes them; any text can show one with a token such as {{cost | £, 0}} ({{x | k£, 1}} divides by 1000, {{x | %, 0}} shows a percentage), and bindW / bindH size an element from a formula, its height growing up from the bottom edge so bars make a chart. A formula with a syntax error is refused, naming the variable, element or token; one that only fails to compute (unknown variable, cycle) is saved and listed in warnings. Coordinates are scene units, matching get_whiteboard geometry. Returns { id, added, updated, deleted, variables?, warnings? }.',
     inputSchema: editWhiteboardInput,
     run: editWhiteboard,
     action: (input, result) => ({
