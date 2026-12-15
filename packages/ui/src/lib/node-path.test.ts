@@ -26,6 +26,23 @@ describe('splitBreadcrumb', () => {
     });
   });
 
+  it('keeps only the page on a narrow screen, so its name is readable', () => {
+    expect(splitBreadcrumb(chain, true, true)).toEqual({
+      head: [],
+      hidden: ['space', 'tracker', 'turtle', 'doppler'],
+      tail: ['requirements'],
+    });
+    expect(splitBreadcrumb(['space', 'page'], true, true)).toEqual({
+      head: [],
+      hidden: ['space'],
+      tail: ['page'],
+    });
+  });
+
+  it('does not fold a narrow path that fits', () => {
+    expect(splitBreadcrumb(chain, false, true).hidden).toEqual([]);
+  });
+
   it('never folds a path of three or fewer', () => {
     expect(splitBreadcrumb(['space', 'parent', 'page'], true).hidden).toEqual(
       []

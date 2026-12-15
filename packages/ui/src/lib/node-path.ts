@@ -69,11 +69,19 @@ export type BreadcrumbSplit<T> = {
  * How a page's breadcrumb is laid out. It shows every ancestor while they fit;
  * only when they overflow does it keep the space, the parent and the page, and
  * fold the rest behind "More".
+ *
+ * On a phone even three items left no room for a single name: each shrank to
+ * its icon. `narrow` keeps only the page, after "More", so its name can be read.
  */
 export const splitBreadcrumb = <T>(
   nodes: T[],
-  overflowing: boolean
+  overflowing: boolean,
+  narrow = false
 ): BreadcrumbSplit<T> => {
+  if (overflowing && narrow && nodes.length >= 2) {
+    return { head: [], hidden: nodes.slice(0, -1), tail: nodes.slice(-1) };
+  }
+
   if (!overflowing || nodes.length <= 3) {
     return { head: nodes, hidden: [], tail: [] };
   }

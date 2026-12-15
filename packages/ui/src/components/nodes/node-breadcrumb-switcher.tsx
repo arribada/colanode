@@ -5,7 +5,7 @@ import { Check, ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
-import { NodeBreadcrumbItem } from '@colanode/ui/components/nodes/node-breadcrumb-item';
+import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,6 +16,7 @@ import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { getMentionNodeDisplay } from '@colanode/ui/lib/mentions';
 import {
+  isSidebarNodeType,
   orderSiblings,
   SIDEBAR_NODE_TYPES,
 } from '@colanode/ui/lib/sibling-order';
@@ -24,6 +25,14 @@ import { cn } from '@colanode/ui/lib/utils';
 // What a page tree holds. Records are rows of their database, not pages, and
 // a database can hold thousands; channels and chats live in the chat panel.
 const MENU_TYPES = ['page', 'database', 'folder', 'whiteboard'];
+
+// Asked for with the sidebar's types alone, this query is a subset of the
+// sidebar's own, and the on-demand node collection then skips loading it as
+// already covered. The sidebar loaded at start-up, before sync had finished,
+// so siblings that arrived later were missing from the menu. Asking for files
+// too makes it a query of its own (the page's Sub-pages list does the same);
+// they are dropped again before ordering.
+const QUERY_TYPES = [...SIDEBAR_NODE_TYPES, 'file'];
 
 /** Whether a node's children can be listed in a breadcrumb menu. */
 export const hasBreadcrumbChildren = (node: LocalNode): boolean =>
@@ -42,15 +51,18 @@ export const useBreadcrumbChildren = (parentId: string, enabled: boolean) => {
         ? q
             .from({ nodes: workspace.collections.nodes })
             .where(({ nodes }) => eq(nodes.parentId, parentId))
-            .where(({ nodes }) => inArray(nodes.type, SIDEBAR_NODE_TYPES))
+            .where(({ nodes }) => inArray(nodes.type, QUERY_TYPES))
         : undefined,
     [workspace.userId, parentId, enabled]
   );
   const children = useMemo(
     () =>
-      orderSiblings([...((query.data ?? []) as LocalNode[])], new Map()).filter(
-        (node) => MENU_TYPES.includes(node.type)
-      ),
+      orderSiblings(
+        ((query.data ?? []) as LocalNode[]).filter((node) =>
+          isSidebarNodeType(node.type)
+        ),
+        new Map()
+      ).filter((node) => MENU_TYPES.includes(node.type)),
     [query.data]
   );
   return { children, isLoading: enabled && query.isLoading };
@@ -79,6 +91,7 @@ const ChildList = ({
     <>
       {children.map((child) => {
         const isCurrent = child.id === currentId;
+        const { name, avatar } = getMentionNodeDisplay(child);
         return (
           <DropdownMenuItem key={child.id} asChild>
             <Link
@@ -91,9 +104,13 @@ const ChildList = ({
                 isCurrent && 'bg-accent/60 font-medium'
               )}
             >
-              <span className="flex min-w-0 flex-1 items-center [&_span]:truncate">
-                <NodeBreadcrumbItem node={child} />
-              </span>
+              <Avatar
+                id={child.id}
+                name={name}
+                avatar={avatar}
+                className="size-4 shrink-0"
+              />
+              <span className="min-w-0 flex-1 truncate">{name}</span>
               {isCurrent && <Check className="size-3.5 shrink-0" />}
             </Link>
           </DropdownMenuItem>

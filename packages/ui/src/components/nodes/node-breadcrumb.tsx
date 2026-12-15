@@ -29,6 +29,10 @@ interface NodeBreadcrumbProps {
 const ITEM_CLASS =
   'max-w-[180px] cursor-pointer truncate hover:text-foreground [&_span]:truncate';
 
+// Below this width (a phone header, between the menu button and the page
+// actions) a folded path keeps only the page, so its name has room.
+const NARROW_WIDTH = 320;
+
 // Leaving the "More" trigger for its popover crosses a small gap; closing only
 // after this delay keeps the popover from vanishing on the way.
 const HOVER_CLOSE_DELAY_MS = 150;
@@ -46,6 +50,7 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
   const measureRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [overflowing, setOverflowing] = useState(false);
+  const [narrow, setNarrow] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
   // Now that titles no longer carry numeric prefixes, the path is what tells
@@ -61,6 +66,7 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
 
     const update = () => {
       setOverflowing(measure.scrollWidth > container.clientWidth + 1);
+      setNarrow(container.clientWidth < NARROW_WIDTH);
     };
 
     update();
@@ -90,7 +96,7 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
     );
   };
 
-  const { head, hidden, tail } = splitBreadcrumb(nodes, overflowing);
+  const { head, hidden, tail } = splitBreadcrumb(nodes, overflowing, narrow);
 
   // A chevron after the last item leads into its sub-pages, when it has any.
   const last = nodes[nodes.length - 1];
@@ -117,7 +123,10 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
   return (
     // overflow-hidden: the invisible measuring copy below is as wide as the
     // whole path, and the header row around it scrolls sideways otherwise.
-    <div ref={containerRef} className="relative flex min-w-0 grow overflow-hidden">
+    <div
+      ref={containerRef}
+      className="relative flex min-w-0 grow overflow-hidden"
+    >
       <Breadcrumb className="flex min-w-0 grow">
         <BreadcrumbList className="flex-nowrap overflow-hidden">
           {head.map((item, index) => (
@@ -128,7 +137,7 @@ export const NodeBreadcrumb = ({ nodes }: NodeBreadcrumbProps) => {
           ))}
           {hidden.length > 0 && (
             <Fragment>
-              {chevronBefore(head.length)}
+              {head.length > 0 && chevronBefore(head.length)}
               <BreadcrumbItem>
                 <Popover open={moreOpen} onOpenChange={setMoreOpen}>
                   <PopoverTrigger
