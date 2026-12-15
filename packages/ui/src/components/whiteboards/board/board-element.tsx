@@ -10,6 +10,7 @@ import {
   frameOrder,
   resolveConnectorEndpoints,
 } from '@colanode/ui/lib/board/elements';
+import type { VariableChip } from '@colanode/ui/lib/board/formulas';
 import {
   anchoredCurveControls,
   ArrowHead,
@@ -44,6 +45,7 @@ const DEPENDENCY_LABEL: Record<string, string> = {
 };
 
 const SANS_FAMILY = 'Inter, system-ui, sans-serif';
+const DEFAULT_CHIP_TEXT = '#0f172a';
 const MONO_FAMILY =
   'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
@@ -456,6 +458,77 @@ const BoardNodeCard = ({
   );
 };
 
+/**
+ * A board variable on the canvas: its name small on top, its value large
+ * below. The value is what every {{…}} token using it computes from, so a
+ * key input can sit next to the chart it drives.
+ */
+const BoardVariableChip = ({
+  element,
+  chip,
+  editing,
+}: {
+  element: BoardElement;
+  chip: VariableChip | undefined;
+  editing: boolean;
+}) => {
+  const { style } = element;
+  const fill = style.fill && style.fill !== 'none' ? style.fill : '#ffffff';
+  const stroke = style.stroke ?? '#cbd5e1';
+  const color = style.color ?? DEFAULT_CHIP_TEXT;
+  const failed = !!chip?.error || !!chip?.missing;
+  const valueSize =
+    style.fontSize ?? Math.max(12, Math.min(40, element.h * 0.42));
+  const nameSize = Math.max(9, Math.min(14, element.h * 0.18));
+  const pad = 12;
+  const maxChars = Math.max(
+    3,
+    Math.floor((element.w - pad * 2) / avgCharWidth(valueSize, true))
+  );
+  const display = chip?.display ?? '—';
+  return (
+    <>
+      <rect
+        x={element.x}
+        y={element.y}
+        width={element.w}
+        height={element.h}
+        rx={Math.min(12, element.h / 4)}
+        fill={fill}
+        stroke={failed ? '#dc2626' : stroke}
+        strokeWidth={style.strokeWidth ?? 1.5}
+      />
+      <text
+        x={element.x + pad}
+        y={element.y + pad + nameSize * 0.8}
+        fontSize={nameSize}
+        fontWeight={600}
+        fill="#64748b"
+        fontFamily={MONO_FAMILY}
+        style={{ userSelect: 'none' }}
+      >
+        {chip?.name ?? ''}
+      </text>
+      {!editing && (
+        <text
+          x={element.x + pad}
+          y={element.y + element.h - pad}
+          fontSize={valueSize}
+          fontWeight={style.fontWeight ?? 700}
+          fontStyle={style.fontStyle}
+          fill={failed ? '#dc2626' : color}
+          fontFamily={SANS_FAMILY}
+          style={{ userSelect: 'none' }}
+        >
+          {display.length > maxChars
+            ? `${display.slice(0, maxChars - 1)}…`
+            : display}
+        </text>
+      )}
+    </>
+  );
+};
+
 interface BoardElementViewProps {
   /** Who is looking — a poll highlights that person's own choices. */
   currentUserId?: string;
@@ -463,6 +536,8 @@ interface BoardElementViewProps {
   scene: BoardScene;
   editing?: boolean;
   canEdit: boolean;
+  /** For a `variable` element: the name and value its chip shows. */
+  variable?: VariableChip;
 }
 
 /**
@@ -690,6 +765,7 @@ export const BoardElementView = ({
   editing = false,
   canEdit,
   currentUserId,
+  variable,
 }: BoardElementViewProps) => {
   const { style } = element;
   const stroke = style.stroke ?? 'none';
@@ -1074,6 +1150,15 @@ export const BoardElementView = ({
           <use href={`/assets/icons.svg#${element.icon}`} />
         </svg>
       ) : null;
+      break;
+    case 'variable':
+      shape = (
+        <BoardVariableChip
+          element={element}
+          chip={variable}
+          editing={editing}
+        />
+      );
       break;
     case '__custom':
       // Already drawn above. Without this it would fall to `default` and be

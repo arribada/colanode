@@ -42,6 +42,7 @@ import {
   Underline,
   Undo2,
   Upload,
+  Variable,
   Vote,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
@@ -316,6 +317,74 @@ const StyleGroup = ({
   </Popover>
 );
 
+/**
+ * A formula input that commits on Enter or blur, with the value it computes
+ * shown underneath while typing.
+ */
+const FormulaField = ({
+  label,
+  value,
+  placeholder,
+  preview,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  placeholder: string;
+  preview: (src: string) => string;
+  onCommit: (value: string) => void;
+}) => {
+  const [draft, setDraft] = useState(value);
+  const [focused, setFocused] = useState(false);
+  // Escape blurs too; the flag keeps that blur from saving the draft.
+  const cancelled = useRef(false);
+  const shown = focused ? draft : value;
+  const result = preview(shown);
+  return (
+    <label className="flex flex-col gap-0.5">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <input
+        type="text"
+        value={shown}
+        placeholder={placeholder}
+        onFocus={() => {
+          setDraft(value);
+          setFocused(true);
+        }}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          setFocused(false);
+          if (!cancelled.current && draft !== value) {
+            onCommit(draft);
+          }
+          cancelled.current = false;
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            e.currentTarget.blur();
+          }
+          if (e.key === 'Escape') {
+            cancelled.current = true;
+            e.currentTarget.blur();
+          }
+        }}
+        className="rounded-md border border-border bg-background px-2 py-1 font-mono text-xs outline-none focus:border-primary"
+      />
+      {result && (
+        <span
+          className={cn(
+            'text-[10px] tabular-nums',
+            result.startsWith('#') ? 'text-red-600' : 'text-muted-foreground'
+          )}
+        >
+          {result}
+        </span>
+      )}
+    </label>
+  );
+};
+
 interface ToolbarButtonProps {
   active?: boolean;
   disabled?: boolean;
@@ -426,6 +495,14 @@ interface BoardToolbarProps {
   // Bold / italic / underline / strike-through of the selected labels.
   textFormat: TextFormat;
   onTextFormat: (key: TextFormatKey) => void;
+  // Width / height from a formula over the board's variables, for the
+  // selected boxes. Null when nothing bindable is selected.
+  bindings: { bindW: string; bindH: string } | null;
+  onBindingsChange: (patch: { bindW?: string; bindH?: string }) => void;
+  // "= 157.5" or "#ERR: why", for the formula being typed.
+  previewFormula: (src: string) => string;
+  variablesOpen: boolean;
+  onToggleVariables: () => void;
   // Connector routing toggle (shown only when the selection is connector(s)).
   // `connectorRouting` reflects the first selected connector; the setter writes
   // `connector.routing` on every selected connector (not the shared style).
@@ -510,6 +587,11 @@ export const BoardToolbar = ({
   onFontAuto,
   textFormat,
   onTextFormat,
+  bindings,
+  onBindingsChange,
+  previewFormula,
+  variablesOpen,
+  onToggleVariables,
   connectorContext,
   connectorRouting,
   onConnectorRouting,
@@ -907,6 +989,13 @@ export const BoardToolbar = ({
               onClick={onToggleLayers}
             >
               <Layers className="size-4" />
+            </ToolbarButton>
+            <ToolbarButton
+              title="Variables"
+              active={variablesOpen}
+              onClick={onToggleVariables}
+            >
+              <Variable className="size-4" />
             </ToolbarButton>
 
             <ToolbarButton
@@ -1721,6 +1810,38 @@ export const BoardToolbar = ({
                 <p className="max-w-40 text-[10px] leading-tight text-muted-foreground">
                   A chip in the corner — a story point, an estimate, a
                   reference. Clear it to remove it.
+                </p>
+              </div>
+            </StyleGroup>
+          )}
+
+          {bindings && (
+            <StyleGroup
+              id="formula"
+              label="Size"
+              value={bindings.bindW || bindings.bindH ? 'formula' : undefined}
+              open={openStyleGroup}
+              onOpenChange={setOpenStyleGroup}
+            >
+              <div className="flex w-64 flex-col gap-2">
+                <FormulaField
+                  label="Height from formula"
+                  value={bindings.bindH}
+                  placeholder="rev / 1000 * 3"
+                  preview={previewFormula}
+                  onCommit={(bindH) => onBindingsChange({ bindH })}
+                />
+                <FormulaField
+                  label="Width from formula"
+                  value={bindings.bindW}
+                  placeholder="units * 2"
+                  preview={previewFormula}
+                  onCommit={(bindW) => onBindingsChange({ bindW })}
+                />
+                <p className="text-[10px] leading-tight text-muted-foreground">
+                  Reads the board&apos;s variables. The height grows up from
+                  the bottom edge, so bars on one baseline make a chart. Clear
+                  a field to size the box by hand again.
                 </p>
               </div>
             </StyleGroup>

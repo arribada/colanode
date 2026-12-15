@@ -42,10 +42,19 @@ import {
   BoardElementStyle,
   BoardElementType,
   BoardScene,
+  BoardVariable,
+  BoardVariables,
+  boardVariableKey,
+  evaluateFormula,
   extractBlocksMentions,
+  formatFormulaValue,
   hasNodeRole,
   NodeRole,
   PresencePayload,
+  readVariableInput,
+  renameFormulaVariable,
+  renameFormulaVariableInText,
+  resolveBoundBox,
 } from '@colanode/core';
 import { PresenceAvatars } from '@colanode/ui/components/presence/presence-avatars';
 import { BoardCommentsPanel } from '@colanode/ui/components/whiteboards/board/board-comments-panel';
@@ -61,6 +70,10 @@ import {
   ConnectorRouting,
   DEFAULT_BOARD_STYLE,
 } from '@colanode/ui/components/whiteboards/board/board-types';
+import {
+  BoardVariablesPanel,
+  variableInputText,
+} from '@colanode/ui/components/whiteboards/board/board-variables';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   usePresences,
@@ -82,7 +95,17 @@ import {
   topZ,
   bottomZ,
 } from '@colanode/ui/lib/board/elements';
-import { generateNKeysBetween } from '@colanode/ui/lib/board/fractional-index';
+import {
+  displayElement,
+  ElementDisplay,
+  formulaContextOf,
+  orderedVariables,
+  resolveSceneBindings,
+} from '@colanode/ui/lib/board/formulas';
+import {
+  generateKeyBetween,
+  generateNKeysBetween,
+} from '@colanode/ui/lib/board/fractional-index';
 import {
   AlignGuide,
   Anchor,
@@ -157,6 +180,8 @@ const TEXT_CAPABLE_TYPES: BoardElementType[] = [
   // A connector carries an on-wire label, so the font size / colour controls
   // must reach it too.
   'connector',
+  // A variable chip's value takes the text colour, size and B / I.
+  'variable',
 ];
 
 // Sides a quick-connect "+" handle can sit on / a new shape can be spawned to.
@@ -353,6 +378,20 @@ const getSceneAttr = (
     : undefined;
 };
 
+// The board's variables sit beside its scene: `variables` on a whiteboard,
+// `boardVariables` on a page or folder opened as a board.
+const getVariablesAttr = (
+  node: LocalNode,
+  field: 'scene' | 'boardScene'
+): BoardVariables | undefined => {
+  if (field === 'scene') {
+    return node.type === 'whiteboard' ? node.variables : undefined;
+  }
+  return node.type === 'page' || node.type === 'folder'
+    ? node.boardVariables
+    : undefined;
+};
+
 // Floating board menus (quick-connect picker) must escape the board's
 // `overflow-hidden` container and stay painted while the board is fullscreen.
 // The Fullscreen API only paints the fullscreen subtree, so portal into the
@@ -400,8 +439,14 @@ export const WhiteboardCanvas = ({
     return map;
   }, [presences]);
 
-  const [scene, setScene] = useState<BoardScene>(
-    () => getSceneAttr(node, sceneField) ?? {}
+  const variables = getVariablesAttr(node, sceneField);
+  const formulaCtx = useMemo(() => formulaContextOf(variables), [variables]);
+  // Read by applyLocal and persistIds, which run outside render.
+  const formulaCtxRef = useRef(formulaCtx);
+  formulaCtxRef.current = formulaCtx;
+
+  const [scene, setScene] = useState<BoardScene>(() =>
+    resolveSceneBindings(getSceneAttr(node, sceneField) ?? {}, formulaCtx)
   );
   const [viewport, setViewport] = useState<Viewport>(
     () => initialViewport ?? { x: 0, y: 0, zoom: 1 }
@@ -629,6 +674,12 @@ export const WhiteboardCanvas = ({
         incoming[id] = el;
       }
     }
+    // A bound box arrives as last written; computed against the current
+    // variables it compares equal to what is already drawn.
+    const resolvedIncoming = resolveSceneBindings(
+      incoming,
+      formulaCtxRef.current
+    );
     const current = sceneRef.current;
     const locked = lockedElementIds();
 
@@ -642,7 +693,7 @@ export const WhiteboardCanvas = ({
       if (locked.has(id)) {
         continue;
       }
-      const inc = incoming[id];
+      const inc = resolvedIncoming[id];
       const cur = current[id];
       if (inc === undefined) {
         if (cur !== undefined) {
@@ -664,6 +715,17 @@ export const WhiteboardCanvas = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [getSceneAttr(node, sceneField)]);
+
+  // A variable changed: bound sizes follow at once. Not written back here:
+  // every reader computes the same box from the same variables, and the
+  // stored box catches up the next time the element itself is saved.
+  useEffect(() => {
+    const resolved = resolveSceneBindings(sceneRef.current, formulaCtx);
+    if (resolved !== sceneRef.current) {
+      sceneRef.current = resolved;
+      setScene(resolved);
+    }
+  }, [formulaCtx]);
 
   // Announce presence on mount so the "who's viewing" stack shows this user
   // even before they move the pointer.
@@ -974,6 +1036,11 @@ export const WhiteboardCanvas = ({
           const el = source[id];
           if (el === undefined) {
             delete next[id];
+          } else if (el.bindW || el.bindH) {
+            // Stored with its computed box, so a reader that does not
+            // compute formulas (an older client) sees it as drawn.
+            const box = resolveBoundBox(el, el, formulaCtxRef.current);
+            next[id] = { ...el, x: box.x, y: box.y, w: box.w, h: box.h };
           } else {
             next[id] = el;
           }
@@ -1021,9 +1088,11 @@ export const WhiteboardCanvas = ({
     []
   );
 
-  const applyLocal = (next: BoardScene) => {
-    sceneRef.current = next;
-    setScene(next);
+  const applyLocal = (next: BoardScene): BoardScene => {
+    const resolved = resolveSceneBindings(next, formulaCtxRef.current);
+    sceneRef.current = resolved;
+    setScene(resolved);
+    return resolved;
   };
 
   // Commit a discrete edit: push one history entry then persist the ids.
@@ -3500,6 +3569,231 @@ export const WhiteboardCanvas = ({
     applyFontToSelection((s) => withTextFormat(s, key, on));
   };
 
+  // ----- board variables ----------------------------------------------------
+  // Stored on the node beside the scene, keyed by id, so two people editing
+  // different variables merge. Not part of the canvas undo history.
+  const writeVariables = (mut: (vars: BoardVariables) => void) => {
+    if (!canEdit) {
+      return;
+    }
+    const nodes = workspace.collections.nodes;
+    if (!nodes.has(node.id)) {
+      return;
+    }
+    nodes.update(node.id, (draft) => {
+      if (sceneField === 'scene') {
+        if (draft.type === 'whiteboard') {
+          const vars = { ...(draft.variables ?? {}) };
+          mut(vars);
+          draft.variables = vars;
+        }
+      } else if (draft.type === 'page' || draft.type === 'folder') {
+        const vars = { ...(draft.boardVariables ?? {}) };
+        mut(vars);
+        draft.boardVariables = vars;
+      }
+    });
+  };
+
+  const addVariable = () => {
+    const rows = orderedVariables(variables);
+    const taken = new Set(rows.map(([, v]) => boardVariableKey(v.name)));
+    let n = rows.length + 1;
+    while (taken.has(`var_${n}`)) {
+      n++;
+    }
+    const last = rows[rows.length - 1]?.[1].index || null;
+    const id = `v${createElementId().slice(2)}`;
+    writeVariables((vars) => {
+      vars[id] = {
+        name: `var_${n}`,
+        value: 0,
+        index: generateKeyBetween(last, null),
+      };
+    });
+  };
+
+  /** A typed value cell: a number, a percentage, a formula or text. */
+  const setVariableValue = (id: string, input: string) => {
+    const known = new Set(
+      Object.values(variables ?? {}).map((v) => boardVariableKey(v.name))
+    );
+    const parsed = readVariableInput(input, known);
+    writeVariables((vars) => {
+      const cur = vars[id];
+      if (!cur) {
+        return;
+      }
+      const next: BoardVariable = { ...cur };
+      delete next.value;
+      delete next.expression;
+      if (parsed.expression !== undefined) {
+        next.expression = parsed.expression;
+      } else if (parsed.value !== undefined) {
+        next.value = parsed.value;
+      }
+      vars[id] = next;
+    });
+  };
+
+  const patchVariable = (
+    id: string,
+    patch: { unit?: string; note?: string }
+  ) => {
+    writeVariables((vars) => {
+      const cur = vars[id];
+      if (!cur) {
+        return;
+      }
+      const next: BoardVariable = { ...cur };
+      for (const key of ['unit', 'note'] as const) {
+        const value = patch[key];
+        if (value === undefined) {
+          continue;
+        }
+        if (value) {
+          next[key] = value;
+        } else {
+          delete next[key];
+        }
+      }
+      vars[id] = next;
+    });
+  };
+
+  const deleteVariable = (id: string) => {
+    const name = variables?.[id]?.name;
+    if (
+      name &&
+      !window.confirm(
+        `Delete the variable ${name}? Texts that use it will show #ERR.`
+      )
+    ) {
+      return;
+    }
+    writeVariables((vars) => {
+      delete vars[id];
+    });
+  };
+
+  /**
+   * Renames a variable and every place that reads it (other variables'
+   * formulas, labels, bound sizes), so a rename never breaks the board.
+   */
+  const renameVariable = (id: string, name: string) => {
+    const old = variables?.[id]?.name;
+    if (!old || old === name) {
+      return;
+    }
+    writeVariables((vars) => {
+      for (const [vid, v] of Object.entries(vars)) {
+        const renamed = vid === id ? { ...v, name } : v;
+        vars[vid] = renamed.expression
+          ? {
+              ...renamed,
+              expression: renameFormulaVariable(renamed.expression, old, name),
+            }
+          : renamed;
+      }
+    });
+    const before = cloneScene(sceneRef.current);
+    const next = { ...sceneRef.current };
+    const ids: string[] = [];
+    for (const [eid, el] of Object.entries(sceneRef.current)) {
+      let changed = el;
+      if (el.text?.includes('{{')) {
+        const text = renameFormulaVariableInText(el.text, old, name);
+        if (text !== el.text) {
+          changed = { ...changed, text };
+        }
+      }
+      const label = el.connector?.label;
+      if (label?.includes('{{')) {
+        const text = renameFormulaVariableInText(label, old, name);
+        if (text !== label) {
+          changed = {
+            ...changed,
+            connector: { ...changed.connector, label: text },
+          };
+        }
+      }
+      for (const key of ['bindW', 'bindH'] as const) {
+        const src = el[key];
+        if (src) {
+          const renamed = renameFormulaVariable(src, old, name);
+          if (renamed !== src) {
+            changed = { ...changed, [key]: renamed };
+          }
+        }
+      }
+      if (changed !== el) {
+        next[eid] = changed;
+        ids.push(eid);
+      }
+    }
+    if (ids.length > 0) {
+      commit(before, next, ids);
+    }
+  };
+
+  /** Drops a chip showing the variable in the middle of the view. */
+  const placeVariable = (id: string) => {
+    const c = viewportCenterScene();
+    const el = newElement({
+      type: 'variable',
+      x: c.x - 100,
+      y: c.y - 38,
+      z: topZ(sceneRef.current),
+      variableId: id,
+    });
+    const before = cloneScene(sceneRef.current);
+    const next = { ...sceneRef.current, [el.id]: el };
+    commit(before, next, [el.id]);
+    setSelection([el.id]);
+  };
+
+  // Size from formula applies to boxes, not to lines or ink.
+  const isBindable = (el: BoardElement) =>
+    el.type !== 'connector' && el.type !== 'freehand';
+
+  const onBindingsChange = (patch: { bindW?: string; bindH?: string }) => {
+    const ids = manipulableIds(selectionRef.current).filter((id) => {
+      const el = sceneRef.current[id];
+      return !!el && isBindable(el);
+    });
+    if (ids.length === 0) {
+      return;
+    }
+    const before = cloneScene(sceneRef.current);
+    const next = { ...sceneRef.current };
+    for (const id of ids) {
+      const el: BoardElement = { ...next[id]! };
+      for (const key of ['bindW', 'bindH'] as const) {
+        const value = patch[key];
+        if (value === undefined) {
+          continue;
+        }
+        if (value.trim()) {
+          el[key] = value.trim();
+        } else {
+          delete el[key];
+        }
+      }
+      next[id] = el;
+    }
+    commit(before, next, ids);
+  };
+
+  const previewFormula = (src: string): string => {
+    if (!src.trim()) {
+      return '';
+    }
+    const r = evaluateFormula(src, formulaCtxRef.current.lookup);
+    return r.ok
+      ? `= ${formatFormulaValue(r.value)}`
+      : `#${r.error}: ${r.reason}`;
+  };
+
   // ----- insert a template into the current board --------------------------
   // Reuse a BOARD_TEMPLATE but drop it at the viewport center with fresh ids
   // and top-of-stack z keys so it never collides with existing elements.
@@ -3743,6 +4037,7 @@ export const WhiteboardCanvas = ({
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
+  const [variablesOpen, setVariablesOpen] = useState(false);
 
   const toggleElementFlag = (id: string, flag: 'hidden' | 'locked') => {
     const el = sceneRef.current[id];
@@ -4502,6 +4797,13 @@ export const WhiteboardCanvas = ({
       commit(before, next, [editing.id]);
       return;
     }
+    if (el.type === 'variable') {
+      setEditing(null);
+      if (el.variableId) {
+        setVariableValue(el.variableId, value);
+      }
+      return;
+    }
     if (el.type === 'connector') {
       // A connector's text is its on-wire label, kept under connector.label.
       const next = {
@@ -4561,6 +4863,16 @@ export const WhiteboardCanvas = ({
     }
     setSelection([id]);
     // A connector carries its text as a LABEL on the wire, not as `text`.
+    if (el.type === 'variable') {
+      // Edits the variable itself, so every token reading it follows.
+      const variable = el.variableId ? variables?.[el.variableId] : undefined;
+      if (!variable) {
+        toast('This variable was deleted from the board');
+        return;
+      }
+      setEditing({ id, value: variableInputText(variable) });
+      return;
+    }
     setEditing({
       id,
       value:
@@ -4678,6 +4990,20 @@ export const WhiteboardCanvas = ({
     () => sortedElements(scene).filter((el) => !hiddenIds.has(el.id)),
     [scene, hiddenIds]
   );
+  // Labels with their {{...}} tokens computed, per element object: an element
+  // that did not change is not recomputed until the variables do.
+  const displayCache = useMemo(
+    () => new WeakMap<BoardElement, ElementDisplay>(),
+    [formulaCtx, variables]
+  );
+  const displayOf = (el: BoardElement): ElementDisplay => {
+    let shown = displayCache.get(el);
+    if (!shown) {
+      shown = displayElement(el, formulaCtx, variables);
+      displayCache.set(el, shown);
+    }
+    return shown;
+  };
   const it = interactionRef.current;
   const marquee =
     it?.mode === 'marquee'
@@ -4772,6 +5098,16 @@ export const WhiteboardCanvas = ({
   const fontControlsVisible = canEdit && selectedTextEls.length > 0;
   const fontAutoState = selectedTextEls[0]?.style.fontAuto ?? false;
   const fontSizeState = selectedTextEls[0]?.style.fontSize ?? 15;
+  const selectedBindable = selection
+    .map((id) => scene[id])
+    .filter((el): el is BoardElement => !!el && isBindable(el));
+  const bindingsState =
+    canEdit && selectedBindable.length > 0
+      ? {
+          bindW: selectedBindable[0]!.bindW ?? '',
+          bindH: selectedBindable[0]!.bindH ?? '',
+        }
+      : null;
   // A button shows as pressed only when the whole selection has the format,
   // which is also when pressing it turns the format off.
   const textFormatState = Object.fromEntries(
@@ -5009,7 +5345,9 @@ export const WhiteboardCanvas = ({
             ))}
           </g>
 
-          {ordered.map((el) => (
+          {ordered.map((el) => {
+            const shown = displayOf(el);
+            return (
             <g
               key={el.id}
               data-el-id={el.id}
@@ -5030,16 +5368,19 @@ export const WhiteboardCanvas = ({
                 setContextMenu({ x: e.clientX, y: e.clientY });
               }}
             >
+              {shown.title && <title>{shown.title}</title>}
               <BoardElementView
                 currentUserId={workspace.userId}
-                element={el}
+                element={shown.element}
+                variable={shown.variable}
                 scene={scene}
                 editing={editing?.id === el.id}
                 canEdit={canEdit}
               />
               <ElementHitArea element={el} scene={scene} />
             </g>
-          ))}
+            );
+          })}
 
           {/* lock badges — click to unlock; excluded from image export */}
           {ordered
@@ -5928,6 +6269,14 @@ export const WhiteboardCanvas = ({
         onFontAuto={onFontAuto}
         textFormat={textFormatState}
         onTextFormat={onTextFormat}
+        bindings={bindingsState}
+        onBindingsChange={onBindingsChange}
+        previewFormula={previewFormula}
+        variablesOpen={variablesOpen}
+        onToggleVariables={() => {
+          setVariablesOpen((open) => !open);
+          setLayersOpen(false);
+        }}
         connectorContext={connectorContext}
         connectorRouting={connectorRouting}
         onConnectorRouting={onConnectorRouting}
@@ -5954,7 +6303,10 @@ export const WhiteboardCanvas = ({
         styleBrushActive={styleBrush !== null}
         onStyleBrush={pickUpStyle}
         layersOpen={layersOpen}
-        onToggleLayers={() => setLayersOpen((open) => !open)}
+        onToggleLayers={() => {
+          setLayersOpen((open) => !open);
+          setVariablesOpen(false);
+        }}
         privateMode={privateMode}
         onPrivateMode={togglePrivateMode}
         privateCount={privateElementIds.length}
@@ -6430,6 +6782,21 @@ export const WhiteboardCanvas = ({
           onReparent={reparentElement}
           onGroupSelection={groupSelection}
           onClose={() => setLayersOpen(false)}
+        />
+      )}
+
+      {variablesOpen && (
+        <BoardVariablesPanel
+          variables={variables}
+          ctx={formulaCtx}
+          canEdit={canEdit}
+          onAdd={addVariable}
+          onRename={renameVariable}
+          onValue={setVariableValue}
+          onChange={patchVariable}
+          onDelete={deleteVariable}
+          onPlace={placeVariable}
+          onClose={() => setVariablesOpen(false)}
         />
       )}
 

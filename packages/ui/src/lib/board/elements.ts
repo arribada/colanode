@@ -180,6 +180,12 @@ export const ELEMENT_DEFAULTS: Record<BoardElementType, ElementDefault> = {
     h: 96,
     style: { fill: DEFAULT_STROKE },
   },
+  // A board variable's chip: name above, value below.
+  variable: {
+    w: 200,
+    h: 76,
+    style: { fill: '#ffffff', stroke: '#cbd5e1', strokeWidth: 1.5 },
+  },
 };
 
 export const defaultForType = (type: BoardElementType): ElementDefault =>
@@ -206,6 +212,7 @@ export interface CreateElementInput {
   fileId?: string;
   nodeId?: string;
   nodeName?: string;
+  variableId?: string;
 }
 
 export const createElement = (input: CreateElementInput): BoardElement => {
@@ -227,6 +234,7 @@ export const createElement = (input: CreateElementInput): BoardElement => {
     ...(input.fileId ? { fileId: input.fileId } : {}),
     ...(input.nodeId ? { nodeId: input.nodeId } : {}),
     ...(input.nodeName ? { nodeName: input.nodeName } : {}),
+    ...(input.variableId ? { variableId: input.variableId } : {}),
   };
 };
 
@@ -429,6 +437,7 @@ const OBSTACLE_TYPES: BoardElementType[] = [
   'image',
   'nodeCard',
   'poll',
+  'variable',
 ];
 
 /**

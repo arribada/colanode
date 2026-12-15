@@ -69,6 +69,7 @@ const labelFor = (el: BoardElement): string => {
     image: 'Image',
     nodeCard: 'Page card',
     poll: 'Poll',
+    variable: 'Variable',
   };
   return named[el.type] ?? el.type;
 };
