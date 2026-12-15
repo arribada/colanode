@@ -12,7 +12,10 @@ import {
   nodeCoverSchema,
   nodeRoleEnum,
 } from '@colanode/core/registry/nodes/core';
-import { boardSceneSchema } from '@colanode/core/registry/nodes/whiteboard';
+import {
+  boardSceneSchema,
+  boardVariablesSchema,
+} from '@colanode/core/registry/nodes/whiteboard';
 
 export const pageAttributesSchema = z.object({
   type: z.literal('page'),
@@ -30,6 +33,8 @@ export const pageAttributesSchema = z.object({
   // (AFFiNE-style Document<->Board). Same shape as whiteboard `scene`; absent
   // on legacy pages, so backward-compatible.
   boardScene: boardSceneSchema.optional(),
+  // The board view's own variables (whiteboard.ts, `variables`).
+  boardVariables: boardVariablesSchema.optional(),
   // Page layout width. false / absent = a constrained, centered readable
   // column (~max-w-3xl); true = full container width for wide tables/embeds.
   fullWidth: z.boolean().nullable().optional(),

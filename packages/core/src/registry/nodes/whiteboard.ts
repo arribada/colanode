@@ -23,6 +23,9 @@ export const boardElementTypeSchema = z.enum([
   'icon',
   'nodeCard',
   'poll',
+  // A board variable shown on the canvas: its name and value in a chip,
+  // editable in place. Points at the variable by `variableId`.
+  'variable',
 ]);
 
 export type BoardElementType = z.infer<typeof boardElementTypeSchema>;
@@ -249,9 +252,36 @@ export const boardElementSchema = z.object({
   // pre-lock scenes simply read as unlocked.
   locked: z.boolean().optional(),
   lockedBy: z.string().optional(),
+  // Width / height computed from the board's variables (board-formula.ts).
+  // Height grows upward from the bottom edge, so bars drawn on one baseline
+  // make a bar chart. Absent = the size is the stored one.
+  bindW: z.string().optional(),
+  bindH: z.string().optional(),
+  // The board variable a `variable` element shows.
+  variableId: z.string().optional(),
 });
 
 export type BoardElement = z.infer<typeof boardElementSchema>;
+
+// A named value of the board, read by {{…}} tokens in labels and by bound
+// sizes. Either a plain `value` or an `expression` over other variables.
+export const boardVariableSchema = z.object({
+  name: z.string(),
+  value: z.union([z.number(), z.string()]).optional(),
+  expression: z.string().optional(),
+  unit: z.string().optional(),
+  note: z.string().optional(),
+  // Fractional index: the row order of the Variables table.
+  index: z.string().optional(),
+});
+
+export type BoardVariable = z.infer<typeof boardVariableSchema>;
+
+// Keyed by variable id, like the scene, so two people editing different
+// variables merge instead of overwriting each other.
+export const boardVariablesSchema = z.record(z.string(), boardVariableSchema);
+
+export type BoardVariables = z.infer<typeof boardVariablesSchema>;
 
 export const boardSceneSchema = z.record(z.string(), boardElementSchema);
 
@@ -266,6 +296,7 @@ export const whiteboardAttributesSchema = z.object({
   // Board scene: { [elementId]: BoardElement }. Stored as a record so the CRDT
   // layer merges edits at element granularity (near-real-time collaboration).
   scene: boardSceneSchema.optional(),
+  variables: boardVariablesSchema.optional(),
   // Git-like version tag (e.g. "v1.2.0") + append-only log of cut versions,
   // mirrored from pages so the header's version control works the same here.
   version: z.string().nullable().optional(),
