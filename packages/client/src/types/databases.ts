@@ -5,4 +5,5 @@ export type ViewField = {
   display: boolean;
   index: string;
   width: number;
+  wrap: boolean;
 };

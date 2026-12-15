@@ -23,11 +23,14 @@ import { RecordUrlValue } from '@colanode/ui/components/records/values/record-ur
 interface RecordFieldValueProps {
   field: FieldAttributes;
   readOnly?: boolean;
+  // A table column set to "Wrap text": free text runs onto several lines.
+  wrap?: boolean;
 }
 
 export const RecordFieldValue = ({
   field,
   readOnly,
+  wrap,
 }: RecordFieldValueProps) => {
   switch (field.type) {
     case 'boolean':
@@ -41,7 +44,7 @@ export const RecordFieldValue = ({
     case 'date':
       return <RecordDateValue field={field} readOnly={readOnly} />;
     case 'email':
-      return <RecordEmailValue field={field} readOnly={readOnly} />;
+      return <RecordEmailValue field={field} readOnly={readOnly} wrap={wrap} />;
     case 'file':
       return <RecordFileValue field={field} readOnly={readOnly} />;
     case 'formula':
@@ -63,9 +66,9 @@ export const RecordFieldValue = ({
     case 'relation':
       return <RecordRelationValue field={field} readOnly={readOnly} />;
     case 'text':
-      return <RecordTextValue field={field} readOnly={readOnly} />;
+      return <RecordTextValue field={field} readOnly={readOnly} wrap={wrap} />;
     case 'url':
-      return <RecordUrlValue field={field} readOnly={readOnly} />;
+      return <RecordUrlValue field={field} readOnly={readOnly} wrap={wrap} />;
     case 'updated_at':
       return <RecordUpdatedAtValue field={field} />;
     case 'updated_by':

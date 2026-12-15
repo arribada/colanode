@@ -59,6 +59,7 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
   const workspace = useWorkspace();
   const database = useDatabase();
   const view = useDatabaseView();
+  const rowWraps = view.nameWrap || view.fields.some((f) => f.wrap);
   const selection = useTableSelection();
   const selected = selection?.isSelected(record.id) ?? false;
   const fill = useTableFill();
@@ -158,7 +159,10 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
             }}
             data-testid={`table-row-${record.id}`}
             className={cn(
-              'group/row animate-fade-in relative flex flex-row items-center gap-0.5 border-b transition-colors hover:bg-muted/30',
+              'group/row animate-fade-in relative flex flex-row gap-0.5 border-b transition-colors hover:bg-muted/30',
+              // A wrapped column makes rows grow; every cell then stretches
+              // to the row's height so the column lines stay unbroken.
+              rowWraps ? 'items-stretch' : 'items-center',
               view.zebra && index % 2 === 1 && 'bg-muted/25',
               selected && 'bg-accent/40',
               dnd.isDragging && 'opacity-40',
@@ -292,7 +296,8 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
               data-cell-row={index}
               data-cell-col={NAME_COL}
               className={cn(
-                'h-8 shrink-0 border-r overflow-hidden',
+                'shrink-0 border-r overflow-hidden',
+                rowWraps ? 'min-h-8' : 'h-8',
                 (range?.isSelected(index, NAME_COL) ?? false) && RANGE_CLASS
               )}
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
@@ -310,7 +315,11 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
                   data-cell-row={index}
                   data-cell-col={col}
                   className={cn(
-                    'group/cell relative h-8 shrink-0 border-r p-1 overflow-hidden',
+                    'group/cell relative shrink-0 border-r p-1 overflow-hidden',
+                    rowWraps ? 'min-h-8' : 'h-8',
+                    // What the value components cut to one line, let it run.
+                    field.wrap &&
+                      '[&_.truncate]:whitespace-normal [&_.truncate]:break-words [&_.line-clamp-1]:line-clamp-none',
                     inFillRange && 'bg-blue-100/70 dark:bg-blue-900/40',
                     inRange && RANGE_CLASS
                   )}
@@ -319,7 +328,7 @@ export const TableViewRow = ({ index, record, ordered }: TableViewRowProps) => {
                   onClickCapture={swallowSelectingClick}
                   onPointerEnter={() => fill?.enter(index, col)}
                 >
-                  <RecordFieldValue field={field.field} />
+                  <RecordFieldValue field={field.field} wrap={field.wrap} />
                   {canFill && (
                     <span
                       role="presentation"

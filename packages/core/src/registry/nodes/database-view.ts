@@ -9,6 +9,9 @@ export const databaseViewFieldAttributesSchema = z.object({
   width: z.number().nullable().optional(),
   display: z.boolean().nullable().optional(),
   index: z.string().nullable().optional(),
+  // "Wrap text": the column's values run onto as many lines as they need
+  // instead of being cut at the column edge.
+  wrap: z.boolean().nullable().optional(),
 });
 
 export type DatabaseViewFieldAttributes = z.infer<
@@ -176,6 +179,8 @@ export const databaseViewAttributesSchema = z.object({
     .nullable(),
   groupBy: z.string().nullable().optional(),
   nameWidth: z.number().nullable().optional(),
+  // "Wrap text" for the name column.
+  nameWrap: z.boolean().nullable().optional(),
   chart: databaseViewChartAttributesSchema.optional().nullable(),
   timeline: databaseViewTimelineAttributesSchema.optional().nullable(),
   // OPTIONAL list of conditional-color rules. Absent on existing views.

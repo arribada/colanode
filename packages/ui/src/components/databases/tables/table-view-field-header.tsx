@@ -1,5 +1,13 @@
 import { debounceStrategy, usePacedMutations } from '@tanstack/react-db';
-import { ArrowDownAz, ArrowDownZa, EyeOff, Filter, Trash2 } from 'lucide-react';
+import {
+  ArrowDownAz,
+  ArrowDownZa,
+  Check,
+  EyeOff,
+  Filter,
+  Trash2,
+  WrapText,
+} from 'lucide-react';
 import { Resizable } from 're-resizable';
 import { Fragment, useCallback, useRef, useState } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
@@ -15,15 +23,13 @@ import {
   IdType,
   RelationFieldAttributes,
 } from '@colanode/core';
+import { DatabaseSelect } from '@colanode/ui/components/databases/database-select';
 import { FieldDateRange } from '@colanode/ui/components/databases/fields/field-date-range';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { FieldNumberFormat } from '@colanode/ui/components/databases/fields/field-number-format';
 import { FieldRenameInput } from '@colanode/ui/components/databases/fields/field-rename-input';
 import { FieldTypeSelect } from '@colanode/ui/components/databases/fields/field-type-select';
-import { Input } from '@colanode/ui/components/ui/input';
-import { Checkbox } from '@colanode/ui/components/ui/checkbox';
-import { DatabaseSelect } from '@colanode/ui/components/databases/database-select';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,6 +40,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@colanode/ui/components/ui/alert-dialog';
+import { Checkbox } from '@colanode/ui/components/ui/checkbox';
+import { Input } from '@colanode/ui/components/ui/input';
 import {
   Popover,
   PopoverContent,
@@ -50,6 +58,10 @@ import {
 } from '@colanode/ui/lib/databases';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
 import { cn } from '@colanode/ui/lib/utils';
+
+// Wide enough to read a long value on one line in a full-screen table; past
+// this, "Wrap text" is the better tool.
+export const MAX_COLUMN_WIDTH = 1600;
 
 // Types safe to switch an EXISTING field to from the header: plain value types
 // whose base {id,name,index,type} shape is valid and that need no extra config
@@ -369,6 +381,31 @@ export const TableViewFieldHeader = ({
     });
   }, [view.id]);
 
+  const toggleWrap = useCallback(() => {
+    const next = !viewField.wrap;
+    workspace.collections.nodes.update(view.id, (draft) => {
+      if (draft.type !== 'database_view') {
+        return;
+      }
+
+      const fieldId = viewField.field.id;
+      const draftField = draft.fields?.[fieldId];
+      if (draftField) {
+        draftField.wrap = next;
+        return;
+      }
+
+      draft.fields = {
+        ...draft.fields,
+        [fieldId]: {
+          id: fieldId,
+          wrap: next,
+        },
+      };
+    });
+    setOpenPopover(false);
+  }, [view.id, viewField.wrap]);
+
   const move = useCallback(
     (after: string) => {
       workspace.collections.nodes.update(view.id, (draft) => {
@@ -450,7 +487,7 @@ export const TableViewFieldHeader = ({
           height: '2rem',
         }}
         minWidth={100}
-        maxWidth={500}
+        maxWidth={MAX_COLUMN_WIDTH}
         size={{
           width: `${viewField.width}px`,
           height: '2rem',
@@ -642,6 +679,17 @@ export const TableViewFieldHeader = ({
               </button>
             )}
             <Separator />
+            {database.canEdit && (
+              <button
+                type="button"
+                className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
+                onClick={toggleWrap}
+              >
+                <WrapText className="size-4" />
+                <span className="flex-1 text-left">Wrap text</span>
+                {viewField.wrap && <Check className="size-4" />}
+              </button>
+            )}
             {database.canEdit && (
               <button
                 type="button"

@@ -4,8 +4,10 @@ import React, { Fragment } from 'react';
 
 import { RecordNode } from '@colanode/core';
 import { Link } from '@colanode/ui/components/ui/link';
+import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface NameEditorProps {
   initialValue: string;
@@ -59,6 +61,7 @@ interface TableViewNameCellProps {
 export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
   const workspace = useWorkspace();
   const recordContext = useRecord();
+  const view = useDatabaseView();
   const [isEditing, setIsEditing] = React.useState(false);
 
   const canEdit = recordContext.canEdit;
@@ -95,7 +98,15 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
             className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm"
           >
             {hasName ? (
-              <span className="truncate">{record.name}</span>
+              <span
+                className={cn(
+                  view.nameWrap
+                    ? 'whitespace-normal break-words text-left'
+                    : 'truncate'
+                )}
+              >
+                {record.name}
+              </span>
             ) : (
               <span className="text-muted-foreground">Unnamed</span>
             )}

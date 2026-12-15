@@ -122,6 +122,7 @@ export const View = ({ view }: ViewProps) => {
         display: viewField?.display ?? getDefaultViewFieldDisplay(view.layout),
         index: viewField?.index ?? field.index,
         width: viewField?.width ?? getDefaultFieldWidth(field.type),
+        wrap: viewField?.wrap ?? false,
       };
     })
     .filter((field) => field.display)
@@ -166,6 +167,7 @@ export const View = ({ view }: ViewProps) => {
         plain: view.plain ?? false,
         summaries: view.summaries ?? {},
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
+        nameWrap: view.nameWrap ?? false,
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
         isSortsOpened,
         isFieldFilterOpened: (fieldId: string) =>

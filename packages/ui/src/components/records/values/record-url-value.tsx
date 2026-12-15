@@ -11,6 +11,7 @@ import {
   HoverCardTrigger,
 } from '@colanode/ui/components/ui/hover-card';
 import { Input } from '@colanode/ui/components/ui/input';
+import { WrapInput } from '@colanode/ui/components/ui/wrap-input';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 import { cn } from '@colanode/ui/lib/utils';
@@ -18,9 +19,14 @@ import { cn } from '@colanode/ui/lib/utils';
 interface RecordUrlValueProps {
   field: UrlFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
-export const RecordUrlValue = ({ field, readOnly }: RecordUrlValueProps) => {
+export const RecordUrlValue = ({
+  field,
+  readOnly,
+  wrap,
+}: RecordUrlValueProps) => {
   const record = useRecord();
   const { value, setValue, clearValue } = useRecordField<StringFieldValue>({
     field,
@@ -28,32 +34,42 @@ export const RecordUrlValue = ({ field, readOnly }: RecordUrlValueProps) => {
   const url = value?.value ?? '';
   const canOpen = url && isValidUrl(url);
 
+  const update = (newValue: string) => {
+    if (!record.canEdit || readOnly) return;
+
+    if (newValue === url) {
+      return;
+    }
+
+    if (newValue === null || newValue === '') {
+      clearValue();
+    } else {
+      setValue({
+        type: 'string',
+        value: newValue,
+      });
+    }
+  };
+
   return (
     <HoverCard openDelay={300}>
       <HoverCardTrigger>
-        <Input
-          aria-label={field.name}
-          value={url}
-          readOnly={!record.canEdit || readOnly}
-          onChange={(e) => {
-            const newValue = e.target.value;
-            if (!record.canEdit || readOnly) return;
-
-            if (newValue === url) {
-              return;
-            }
-
-            if (newValue === null || newValue === '') {
-              clearValue();
-            } else {
-              setValue({
-                type: 'string',
-                value: newValue,
-              });
-            }
-          }}
-          className="flex h-full w-full cursor-pointer flex-row items-center gap-1 border-none p-0 text-sm shadow-none focus-visible:cursor-text"
-        />
+        {wrap ? (
+          <WrapInput
+            aria-label={field.name}
+            value={url}
+            readOnly={!record.canEdit || readOnly}
+            onValueChange={update}
+          />
+        ) : (
+          <Input
+            aria-label={field.name}
+            value={url}
+            readOnly={!record.canEdit || readOnly}
+            onChange={(e) => update(e.target.value)}
+            className="flex h-full w-full cursor-pointer flex-row items-center gap-1 border-none p-0 text-sm shadow-none focus-visible:cursor-text"
+          />
+        )}
       </HoverCardTrigger>
       <HoverCardContent
         className={cn(

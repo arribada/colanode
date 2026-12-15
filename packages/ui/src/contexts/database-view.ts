@@ -34,6 +34,7 @@ interface DatabaseViewContext {
   timeline: DatabaseViewTimelineAttributes | null | undefined;
   conditionalColors: DatabaseViewConditionalColorAttributes[];
   nameWidth: number;
+  nameWrap: boolean;
   zebra: boolean;
   // Table layout drawn as a plain read-only document table.
   plain: boolean;
