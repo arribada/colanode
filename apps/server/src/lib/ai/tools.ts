@@ -27,6 +27,9 @@ import {
   boardElementStyleSchema,
   boardElementTypeSchema,
   boardSceneSchema,
+  BoardChart,
+  boardChartSchema,
+  boardChartSyntaxErrors,
   BoardVariable,
   boardVariableKey,
   boardVariableSchema,
@@ -36,6 +39,7 @@ import {
   compareString,
   createFormulaContext,
   DatabaseAttributes,
+  evaluateBoardChart,
   extractNodeRole,
   FieldAttributes,
   FileAttributes,
@@ -1834,6 +1838,9 @@ export interface BoardElementSummary {
   bindH?: string;
   // For a `variable` element: the variable it shows.
   variableId?: string;
+  // For a `chart` element: its kind and table, each cell's formula with the
+  // value it computes to (null when it does not).
+  chart?: BoardChartSummary;
   shape?: string;
   badge?: string;
   frameId?: string;
@@ -1842,6 +1849,21 @@ export interface BoardElementSummary {
   geometry?: { x: number; y: number; w: number; h: number; rotation?: number };
   nodeCard?: { nodeId: string; name: string; accessible: boolean };
   image?: { fileId: string };
+}
+
+export interface BoardChartSummary {
+  kind: string;
+  title?: string;
+  unit?: string;
+  decimals?: number;
+  series: string[];
+  rows: {
+    label: string;
+    values: string[];
+    computed: (number | null)[];
+    display: string[];
+  }[];
+  errors?: string[];
 }
 
 export interface BoardConnectorSummary {
@@ -3084,6 +3106,27 @@ export const summariseBoardScene = (
     if (renderedText !== undefined) {
       summary.renderedText = renderedText;
     }
+    if (type === 'chart') {
+      const parsed = boardChartSchema.safeParse(raw.chart);
+      if (parsed.success) {
+        const chart = parsed.data;
+        const data = evaluateBoardChart(chart, formulas);
+        summary.chart = {
+          kind: chart.kind,
+          ...(chart.title ? { title: chart.title } : {}),
+          ...(chart.unit ? { unit: chart.unit } : {}),
+          ...(chart.decimals !== undefined ? { decimals: chart.decimals } : {}),
+          series: data.series,
+          rows: chart.rows.map((row, i) => ({
+            label: row.label,
+            values: data.series.map((_, si) => row.values[si] ?? ''),
+            computed: data.rows[i]!.cells.map((c) => c.value),
+            display: data.rows[i]!.cells.map((c) => c.display),
+          })),
+          ...(data.errors.length > 0 ? { errors: data.errors } : {}),
+        };
+      }
+    }
     if (type === 'variable') {
       // What the chip on the board reads: name and value.
       const variable = summary.variableId
@@ -3232,6 +3275,7 @@ const BOARD_ELEMENT_DEFAULT_SIZE: Record<
   nodeCard: { w: 300, h: 260 },
   poll: { w: 260, h: 144 },
   variable: { w: 200, h: 76 },
+  chart: { w: 420, h: 280 },
 };
 
 // The scene lives under a different key depending on the node: a whiteboard
@@ -3296,6 +3340,18 @@ export interface BoardElementAddInput {
   // For a `variable` element: the name of the variable it shows (one set
   // in the same call is fine).
   variableName?: string;
+  // For a `chart` element: its kind and table.
+  chart?: BoardChartInput;
+}
+
+export interface BoardChartInput {
+  kind?: BoardChart['kind'];
+  title?: string;
+  series?: string[];
+  rows?: { label: string; values: string[] }[];
+  unit?: string;
+  decimals?: number;
+  valueLabels?: boolean;
 }
 
 export interface BoardVariableSetInput {
@@ -3324,7 +3380,35 @@ export interface BoardElementUpdateInput {
   connector?: BoardConnectorInput;
   bindW?: string | null;
   bindH?: string | null;
+  // Chart fields to change; the ones left out are kept.
+  chart?: BoardChartInput;
 }
+
+// A chart as given to a tool, checked against the board schema. Every
+// failure names the element so the caller knows which one to fix.
+const buildBoardChart = (
+  where: string,
+  base: BoardChart | undefined,
+  input: BoardChartInput
+): BoardChart => {
+  const parsed = boardChartSchema.safeParse({
+    kind: 'bar',
+    series: [],
+    rows: [],
+    ...(base ?? {}),
+    ...input,
+  });
+  if (!parsed.success) {
+    throw new WikiToolError(
+      `${where} chart: ${parsed.error.issues[0]?.message ?? 'not a valid chart'}.`
+    );
+  }
+  const errors = boardChartSyntaxErrors(parsed.data);
+  if (errors.length > 0) {
+    throw new WikiToolError(`${where} chart: ${errors[0]}.`);
+  }
+  return parsed.data;
+};
 
 export const createWhiteboard = async (
   ctx: WikiToolContext,
@@ -3666,6 +3750,13 @@ export const editWhiteboard = async (
           element.connector = buildConnector(add.connector);
         if (add.bindW) element.bindW = add.bindW;
         if (add.bindH) element.bindH = add.bindH;
+        if (add.chart !== undefined || add.type === 'chart') {
+          element.chart = buildBoardChart(
+            `Added element ${add.ref ?? `#${i + 1}`}`,
+            undefined,
+            add.chart ?? {}
+          );
+        }
         if (add.variableName !== undefined) {
           const variableId = variableIdByName().get(
             boardVariableKey(add.variableName)
@@ -3709,6 +3800,13 @@ export const editWhiteboard = async (
         if (patch.badge !== undefined) next.badge = patch.badge;
         if (patch.hidden !== undefined) next.hidden = patch.hidden;
         if (patch.points !== undefined) next.points = patch.points;
+        if (patch.chart !== undefined) {
+          next.chart = buildBoardChart(
+            `Element ${patch.id}`,
+            next.chart,
+            patch.chart
+          );
+        }
         if (patch.style !== undefined)
           next.style = { ...next.style, ...patch.style };
         if (patch.frameId !== undefined) {
@@ -3771,6 +3869,11 @@ export const editWhiteboard = async (
         }
         if (!touched.has(id)) {
           continue;
+        }
+        if (element.chart) {
+          for (const e of evaluateBoardChart(element.chart, formulas).errors) {
+            warnings.push(`Element ${id} chart ${e}.`);
+          }
         }
         for (const text of [element.text, element.connector?.label]) {
           if (text && hasFormulaTokens(text)) {
@@ -4669,10 +4772,52 @@ const boardConnectorToolInput = z
   })
   .describe('Wiring for an element of type "connector".');
 
+const boardChartToolInput = z
+  .object({
+    kind: z
+      .enum(['bar', 'stacked', 'hbar', 'line', 'area', 'pie', 'donut'])
+      .optional()
+      .describe(
+        'bar (grouped columns), stacked (stacked columns), hbar (horizontal bars), line, area, pie or donut. Default bar.'
+      ),
+    title: z.string().optional().describe('Title shown at the top.'),
+    series: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Series names, one per value column (multi-series lines, grouped or stacked bars). A pie or donut uses the first.'
+      ),
+    rows: z
+      .array(
+        z.object({
+          label: z.string().describe('Category (x axis, slice or bar label).'),
+          values: z
+            .array(z.string())
+            .describe(
+              'One cell per series, as a formula string: "120", "30%", "units * price", or a board variable name.'
+            ),
+        })
+      )
+      .optional()
+      .describe('The table: one row per category.'),
+    unit: z
+      .string()
+      .optional()
+      .describe('Value format: "£", "k£" (thousands), "%", or a suffix like "kg".'),
+    decimals: z.number().int().min(0).max(10).optional(),
+    valueLabels: z
+      .boolean()
+      .optional()
+      .describe('Print values on the chart. Default true.'),
+  })
+  .describe(
+    'A chart drawn from its own table. Cells are formulas over the board variables, so the chart follows them.'
+  );
+
 const boardElementAddToolInput = z
   .object({
     type: boardElementTypeSchema.describe(
-      'Element kind: sticky, rect, ellipse, diamond, text, connector, freehand, frame, mindmap, image, icon, nodeCard, poll or variable (a chip showing one board variable; give variableName).'
+      'Element kind: sticky, rect, ellipse, diamond, text, connector, freehand, frame, mindmap, image, icon, nodeCard, poll, variable (a chip showing one board variable; give variableName) or chart (give chart).'
     ),
     ref: z
       .string()
@@ -4766,6 +4911,9 @@ const boardElementAddToolInput = z
       .describe(
         'For a variable element: the name of the variable it shows (one set in the same call is fine).'
       ),
+    chart: boardChartToolInput
+      .optional()
+      .describe('For a chart element: its kind and table.'),
   })
   .describe('A new board element.');
 
@@ -4816,6 +4964,11 @@ const boardElementUpdateToolInput = z
       .nullable()
       .optional()
       .describe('Height formula, or null / "" to size the element by hand again.'),
+    chart: boardChartToolInput
+      .optional()
+      .describe(
+        'For a chart element: the fields to change (rows and series are replaced whole when given; the rest is kept).'
+      ),
   })
   .describe('A change to one existing element.');
 
@@ -4978,7 +5131,7 @@ export const wikiToolDefinitions: WikiToolDefinition[] = [
   defineTool({
     name: 'get_whiteboard',
     description:
-      "Read a whiteboard, or the board view of a page or folder, back to front: elements with their text, shape, badge, frame, group, mind-map parent, node cards (with the linked node's current name when you can read it) and images; connectors with their ends, label, kind and arrow heads; frames with the elements inside them; and the board variables with their computed values. A text holding {{expression | format}} tokens also comes back as renderedText (renderedLabel for a connector), as the board shows it; bindW / bindH are given when a size comes from a formula, and geometry is the computed box. Read-only; other people's private elements are left out. Returns { id, name, type, elementCount, elements, connectors, frames, variables: [{ id, name, value, display, expression?, unit?, note?, error? }] }.",
+      "Read a whiteboard, or the board view of a page or folder, back to front: elements with their text, shape, badge, frame, group, mind-map parent, node cards (with the linked node's current name when you can read it) and images; connectors with their ends, label, kind and arrow heads; frames with the elements inside them; the board variables with their computed values; and charts with their kind and table, each cell's formula beside the value it computes to. A text holding {{expression | format}} tokens also comes back as renderedText (renderedLabel for a connector), as the board shows it; bindW / bindH are given when a size comes from a formula, and geometry is the computed box. Read-only; other people's private elements are left out. Returns { id, name, type, elementCount, elements, connectors, frames, variables: [{ id, name, value, display, expression?, unit?, note?, error? }] }.",
     inputSchema: getWhiteboardInput,
     run: getWhiteboard,
     action: (input, result) => ({
@@ -5002,7 +5155,7 @@ export const wikiToolDefinitions: WikiToolDefinition[] = [
   defineTool({
     name: 'edit_whiteboard',
     description:
-      'Edit a whiteboard by adding, updating and deleting elements in one call. add creates elements (sticky notes, rect/ellipse/diamond shapes, text, connectors, frames, freehand, mindmap nodes, images, icons, node cards, polls) -- each added element is placed on top, and you may give it a ref so a connector added in the same call points at it with fromRef/toRef, while existing elements are wired with fromId/toId. update patches elements by id (position, size, text, style, hidden, and so on). delete removes elements by id. variables.set creates or changes board variables by name (a value, or an expression over other variables) and variables.delete removes them; any text can show one with a token such as {{cost | £, 0}} ({{x | k£, 1}} divides by 1000, {{x | %, 0}} shows a percentage), and bindW / bindH size an element from a formula, its height growing up from the bottom edge so bars make a chart. A formula with a syntax error is refused, naming the variable, element or token; one that only fails to compute (unknown variable, cycle) is saved and listed in warnings. Coordinates are scene units, matching get_whiteboard geometry. Returns { id, added, updated, deleted, variables?, warnings? }.',
+      'Edit a whiteboard by adding, updating and deleting elements in one call. add creates elements (sticky notes, rect/ellipse/diamond shapes, text, connectors, frames, freehand, mindmap nodes, images, icons, node cards, polls) -- each added element is placed on top, and you may give it a ref so a connector added in the same call points at it with fromRef/toRef, while existing elements are wired with fromId/toId. update patches elements by id (position, size, text, style, hidden, and so on). delete removes elements by id. variables.set creates or changes board variables by name (a value, or an expression over other variables) and variables.delete removes them; any text can show one with a token such as {{cost | £, 0}} ({{x | k£, 1}} divides by 1000, {{x | %, 0}} shows a percentage), bindW / bindH size an element from a formula, its height growing up from the bottom edge, and a chart element (type chart, with chart: kind bar / stacked / hbar / line / area / pie / donut, series, rows of { label, values }) draws a multi-series chart whose cells are formulas over the variables. A formula with a syntax error is refused, naming the variable, element or token; one that only fails to compute (unknown variable, cycle) is saved and listed in warnings. Coordinates are scene units, matching get_whiteboard geometry. Returns { id, added, updated, deleted, variables?, warnings? }.',
     inputSchema: editWhiteboardInput,
     run: editWhiteboard,
     action: (input, result) => ({

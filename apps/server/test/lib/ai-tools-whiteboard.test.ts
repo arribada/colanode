@@ -545,3 +545,107 @@ describe('board variables', () => {
     ).rejects.toThrow(/Added element r text: \{\{1 \+\}\}/);
   });
 });
+
+describe('board charts', () => {
+  it('creates a chart over variables, reads its values, patches it', async () => {
+    const account = await createAccount({ name: 'Chartie' });
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const space = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const ctx = { userId: user.id, workspaceId: workspace.id };
+    const wb = await createWhiteboard(ctx, { parentId: space, name: 'Charts' });
+
+    const edit = await editWhiteboard(ctx, {
+      id: wb.id,
+      variables: { set: [{ name: 'units', value: 100 }] },
+      add: [
+        {
+          type: 'chart',
+          x: 0,
+          y: 0,
+          chart: {
+            kind: 'bar',
+            title: 'Revenue',
+            unit: '£',
+            decimals: 0,
+            series: ['2026', '2027'],
+            rows: [
+              { label: 'Scute', values: ['units * 5', 'units * 6'] },
+              { label: 'Quill', values: ['200', 'missing'] },
+            ],
+          },
+        },
+      ],
+    });
+    expect(edit.warnings).toEqual([
+      expect.stringMatching(/chart Quill · 2027: unknown variable "missing"/),
+    ]);
+
+    let board = await getWhiteboard(ctx, { id: wb.id, includeGeometry: true });
+    const chart = board.elements[0]!;
+    expect(chart.type).toBe('chart');
+    expect(chart.geometry).toMatchObject({ w: 420, h: 280 });
+    expect(chart.chart).toMatchObject({
+      kind: 'bar',
+      series: ['2026', '2027'],
+      rows: [
+        {
+          label: 'Scute',
+          values: ['units * 5', 'units * 6'],
+          computed: [500, 600],
+          display: ['£500', '£600'],
+        },
+        { label: 'Quill', computed: [200, null], display: ['£200', '#ERR'] },
+      ],
+    });
+
+    // Changing a variable moves the chart; changing the kind keeps the table.
+    await editWhiteboard(ctx, {
+      id: wb.id,
+      variables: { set: [{ name: 'units', value: 200 }] },
+      update: [{ id: chart.id, chart: { kind: 'line' } }],
+    });
+    board = await getWhiteboard(ctx, { id: wb.id });
+    expect(board.elements[0]!.chart).toMatchObject({
+      kind: 'line',
+      rows: [{ label: 'Scute', computed: [1000, 1200] }, { label: 'Quill' }],
+    });
+  });
+
+  it('refuses a chart cell that does not parse, naming row and series', async () => {
+    const account = await createAccount({ name: 'Chartless' });
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const space = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const ctx = { userId: user.id, workspaceId: workspace.id };
+    const wb = await createWhiteboard(ctx, { parentId: space, name: 'Bad' });
+    await expect(
+      editWhiteboard(ctx, {
+        id: wb.id,
+        add: [
+          {
+            type: 'chart',
+            ref: 'c',
+            x: 0,
+            y: 0,
+            chart: { series: ['Cost'], rows: [{ label: 'A', values: ['2 *'] }] },
+          },
+        ],
+      })
+    ).rejects.toThrow(/Added element c chart: A · Cost: the formula ends too early/);
+  });
+});
