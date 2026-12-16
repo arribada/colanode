@@ -26,6 +26,9 @@ export const boardElementTypeSchema = z.enum([
   // A board variable shown on the canvas: its name and value in a chip,
   // editable in place. Points at the variable by `variableId`.
   'variable',
+  // A chart drawn from its own small table (rows x series) whose cells are
+  // formulas over the board variables.
+  'chart',
 ]);
 
 export type BoardElementType = z.infer<typeof boardElementTypeSchema>;
@@ -167,6 +170,37 @@ export const boardDependencyKind = boardConnectorSchema.shape.kind;
 
 export type BoardConnector = z.infer<typeof boardConnectorSchema>;
 
+export const boardChartKindSchema = z.enum([
+  'bar',
+  'stacked',
+  'hbar',
+  'line',
+  'area',
+  'pie',
+  'donut',
+]);
+
+export type BoardChartKind = z.infer<typeof boardChartKindSchema>;
+
+export const boardChartSchema = z.object({
+  kind: boardChartKindSchema,
+  title: z.string().optional(),
+  // One name per value column. A pie or donut reads the first one only.
+  series: z.array(z.string()).default([]),
+  // One row per category: its label and one cell per series. A cell is a
+  // formula (board-formula.ts): "120", "30%", "cost * units", a variable name.
+  rows: z
+    .array(z.object({ label: z.string(), values: z.array(z.string()) }))
+    .default([]),
+  // How values read on the axis, labels and tooltips: "£", "k£", "%", "kg".
+  unit: z.string().optional(),
+  decimals: z.number().int().min(0).max(10).optional(),
+  // Value printed at the end of each bar / last point. Absent = on.
+  valueLabels: z.boolean().optional(),
+});
+
+export type BoardChart = z.infer<typeof boardChartSchema>;
+
 export const boardPollSchema = z.object({
   options: z.array(z.string()).default([]),
   // userId -> the option indexes that person chose. A map rather than a
@@ -259,6 +293,8 @@ export const boardElementSchema = z.object({
   bindH: z.string().optional(),
   // The board variable a `variable` element shows.
   variableId: z.string().optional(),
+  // The data and kind of a `chart` element.
+  chart: boardChartSchema.optional(),
 });
 
 export type BoardElement = z.infer<typeof boardElementSchema>;
