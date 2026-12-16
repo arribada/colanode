@@ -13,6 +13,11 @@ import {
   renderFormulaText,
   resolveBoundBox,
 } from '@colanode/core';
+import {
+  ChartLayout,
+  evaluateChart,
+  layoutChart,
+} from '@colanode/ui/lib/board/chart';
 
 // The canvas side of board variables: which box a bound element really has,
 // and what its label says once its {{…}} tokens are computed.
@@ -81,6 +86,8 @@ export interface ElementDisplay {
   title?: string;
   /** For a `variable` element: what its chip shows. */
   variable?: VariableChip;
+  /** For a `chart` element: where its marks and labels go. */
+  chart?: ChartLayout;
 }
 
 const bindingLines = (el: BoardElement, ctx: FormulaContext): string[] => {
@@ -146,6 +153,33 @@ export const displayElement = (
     ...(tokens.length > 0 ? [describeFormulaTokens(tokens, ctx)] : []),
     ...bindingLines(el, ctx),
   ];
+
+  if (el.type === 'chart' && el.chart) {
+    const data = evaluateChart(el.chart, ctx);
+    // The hover text is the chart's table: every value, readable without
+    // matching colours, and the formulas that failed.
+    const table = data.rows.slice(0, 25).map((row) => {
+      const cells = row.cells.map((cell, i) =>
+        data.series.length > 1
+          ? `${data.series[i]} ${cell.display || '—'}`
+          : cell.display || '—'
+      );
+      return `${row.label}: ${cells.join(' · ')}`;
+    });
+    if (data.rows.length > 25) {
+      table.push(`… ${data.rows.length - 25} more rows`);
+    }
+    const lines = [
+      ...(el.chart.title ? [el.chart.title] : []),
+      ...table,
+      ...data.errors.map((e) => `#ERR ${e}`),
+    ];
+    return {
+      element,
+      chart: layoutChart(el.chart, data, el),
+      ...(lines.length > 0 ? { title: lines.join('\n') } : {}),
+    };
+  }
 
   if (el.type === 'variable') {
     const variable = el.variableId ? variables?.[el.variableId] : undefined;

@@ -39,7 +39,7 @@ export const variableInputText = (v: BoardVariable): string =>
  * typing a long formula does not recompute the board — and fill the undo
  * history — at every keystroke. Escape puts the stored value back.
  */
-const Cell = ({
+export const Cell = ({
   value,
   onCommit,
   validate,

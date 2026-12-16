@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  ChartColumn,
   Bold,
   ArrowLeft,
   ArrowRight,
@@ -539,6 +540,7 @@ interface BoardToolbarProps {
   // Drops a correctly proportioned frame in the middle of the view.
   onFramePreset: (preset: { w: number; h: number; label: string }) => void;
   onAddPoll: () => void;
+  onAddChart: () => void;
   onMiroImport: () => void;
   onPresent: () => void;
   onEmoji: (character: string) => void;
@@ -611,6 +613,7 @@ export const BoardToolbar = ({
   onMindmapDirection,
   onFramePreset,
   onAddPoll,
+  onAddChart,
   onMiroImport,
   onPresent,
   onEmoji,
@@ -1065,6 +1068,9 @@ export const BoardToolbar = ({
                 overflow menu, so it stays out here on every screen size. */}
             <ToolbarButton title="Create a poll" onClick={onAddPoll}>
               <Vote className="size-4" />
+            </ToolbarButton>
+            <ToolbarButton title="Add a chart" onClick={onAddChart}>
+              <ChartColumn className="size-4" />
             </ToolbarButton>
 
             {/* The rest duplicate the '...' overflow menu; on a phone they only

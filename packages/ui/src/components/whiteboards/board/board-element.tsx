@@ -5,6 +5,7 @@ import { BoardElement, BoardScene } from '@colanode/core';
 import { Document } from '@colanode/ui/components/documents/document';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { CHART_INK, ChartLayout } from '@colanode/ui/lib/board/chart';
 import {
   connectorAvoidBends,
   frameOrder,
@@ -529,6 +530,155 @@ const BoardVariableChip = ({
   );
 };
 
+/**
+ * A chart element: a card holding the marks computed by lib/board/chart.ts.
+ * Plain SVG with literal colours, so a PNG or SVG export draws it the same.
+ */
+const BoardChartView = ({
+  element,
+  layout,
+}: {
+  element: BoardElement;
+  layout: ChartLayout | undefined;
+}) => {
+  const { style } = element;
+  return (
+    <>
+      <rect
+        x={element.x}
+        y={element.y}
+        width={element.w}
+        height={element.h}
+        rx={8}
+        fill={style.fill && style.fill !== 'none' ? style.fill : '#ffffff'}
+        stroke={style.stroke ?? '#e2e8f0'}
+        strokeWidth={style.strokeWidth ?? 1}
+      />
+      {layout && (
+        <g
+          style={{ userSelect: 'none' }}
+          fontFamily={SANS_FAMILY}
+          fontSize={11}
+        >
+          {layout.grid.map((g, i) => (
+            <line
+              key={`g${i}`}
+              {...g}
+              stroke={CHART_INK.grid}
+              strokeWidth={1}
+            />
+          ))}
+          {layout.lines.map(
+            (line, i) =>
+              line.area && (
+                <path
+                  key={`a${i}`}
+                  d={line.area}
+                  fill={line.color}
+                  fillOpacity={0.1}
+                />
+              )
+          )}
+          {layout.bars.map((bar, i) => (
+            <path key={`b${i}`} d={bar.d} fill={bar.color}>
+              <title>{bar.title}</title>
+            </path>
+          ))}
+          {layout.slices.map((slice, i) => (
+            <path
+              key={`s${i}`}
+              d={slice.d}
+              fill={slice.color}
+              fillRule="evenodd"
+              stroke={CHART_INK.surface}
+              strokeWidth={2}
+              strokeLinejoin="round"
+            >
+              <title>{slice.title}</title>
+            </path>
+          ))}
+          {layout.baseline && (
+            <line
+              {...layout.baseline}
+              stroke={CHART_INK.axis}
+              strokeWidth={1}
+            />
+          )}
+          {layout.lines.map((line, i) => (
+            <g key={`l${i}`}>
+              <path
+                d={line.d}
+                fill="none"
+                stroke={line.color}
+                strokeWidth={2}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+              {line.markers.map((m, j) => (
+                <circle
+                  key={j}
+                  cx={m.x}
+                  cy={m.y}
+                  r={4}
+                  fill={line.color}
+                  stroke={CHART_INK.surface}
+                  strokeWidth={2}
+                >
+                  <title>{m.title}</title>
+                </circle>
+              ))}
+            </g>
+          ))}
+          {layout.legend.map((item, i) => (
+            <g key={`k${i}`}>
+              <rect
+                x={item.x}
+                y={item.y - 8}
+                width={8}
+                height={8}
+                rx={2}
+                fill={item.color}
+              />
+              <text x={item.x + 12} y={item.y} fill={CHART_INK.secondary}>
+                {item.text}
+              </text>
+            </g>
+          ))}
+          {layout.texts.map((t, i) => (
+            <text
+              key={`t${i}`}
+              x={t.x}
+              y={t.y}
+              textAnchor={t.anchor}
+              fill={t.fill ?? CHART_INK.secondary}
+              fontSize={t.size ?? 11}
+              fontWeight={t.weight}
+            >
+              {t.text}
+            </text>
+          ))}
+          {layout.note && (
+            <text x={layout.note.x} y={layout.note.y} fontSize={10} fill="#b45309">
+              <title>{layout.note.title}</title>
+              {layout.note.text}
+            </text>
+          )}
+          {layout.empty && (
+            <text
+              x={layout.empty.x}
+              y={layout.empty.y}
+              textAnchor="middle"
+              fill={CHART_INK.muted}
+            >
+              {layout.empty.text}
+            </text>
+          )}
+        </g>
+      )}
+    </>
+  );
+};
+
 interface BoardElementViewProps {
   /** Who is looking — a poll highlights that person's own choices. */
   currentUserId?: string;
@@ -538,6 +688,8 @@ interface BoardElementViewProps {
   canEdit: boolean;
   /** For a `variable` element: the name and value its chip shows. */
   variable?: VariableChip;
+  /** For a `chart` element: its computed marks and labels. */
+  chart?: ChartLayout;
 }
 
 /**
@@ -766,6 +918,7 @@ export const BoardElementView = ({
   canEdit,
   currentUserId,
   variable,
+  chart,
 }: BoardElementViewProps) => {
   const { style } = element;
   const stroke = style.stroke ?? 'none';
@@ -1150,6 +1303,9 @@ export const BoardElementView = ({
           <use href={`/assets/icons.svg#${element.icon}`} />
         </svg>
       ) : null;
+      break;
+    case 'chart':
+      shape = <BoardChartView element={element} layout={chart} />;
       break;
     case 'variable':
       shape = (

@@ -70,6 +70,7 @@ const labelFor = (el: BoardElement): string => {
     nodeCard: 'Page card',
     poll: 'Poll',
     variable: 'Variable',
+    chart: 'Chart',
   };
   return named[el.type] ?? el.type;
 };

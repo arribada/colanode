@@ -38,6 +38,7 @@ import { toast } from 'sonner';
 
 import { LocalNode } from '@colanode/client/types';
 import {
+  BoardChart,
   BoardElement,
   BoardElementStyle,
   BoardElementType,
@@ -57,6 +58,7 @@ import {
   resolveBoundBox,
 } from '@colanode/core';
 import { PresenceAvatars } from '@colanode/ui/components/presence/presence-avatars';
+import { BoardChartPanel } from '@colanode/ui/components/whiteboards/board/board-chart-panel';
 import { BoardCommentsPanel } from '@colanode/ui/components/whiteboards/board/board-comments-panel';
 import { BoardElementView } from '@colanode/ui/components/whiteboards/board/board-element';
 import { BoardLayers } from '@colanode/ui/components/whiteboards/board/board-layers';
@@ -79,6 +81,7 @@ import {
   usePresences,
   usePresencePublisher,
 } from '@colanode/ui/hooks/use-presence';
+import { sampleChart } from '@colanode/ui/lib/board/chart';
 import { readCustomColors } from '@colanode/ui/lib/board/custom-colors';
 import {
   createElement,
@@ -4038,6 +4041,8 @@ export const WhiteboardCanvas = ({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [variablesOpen, setVariablesOpen] = useState(false);
+  // The chart whose data panel is open.
+  const [chartPanelId, setChartPanelId] = useState<string | null>(null);
 
   const toggleElementFlag = (id: string, flag: 'hidden' | 'locked') => {
     const el = sceneRef.current[id];
@@ -4402,6 +4407,38 @@ export const WhiteboardCanvas = ({
     applyLocal(next);
     setSelection([el.id]);
     commit(before, next, [el.id]);
+  };
+
+  /** Drops a chart with a small sample and opens its data panel. */
+  const addChart = (at: Point) => {
+    const el = newElement({
+      type: 'chart',
+      x: at.x,
+      y: at.y,
+      z: topZ(sceneRef.current),
+    });
+    el.chart = sampleChart();
+    const before = cloneScene(sceneRef.current);
+    const next = { ...sceneRef.current, [el.id]: el };
+    commit(before, next, [el.id]);
+    setSelection([el.id]);
+    setLayersOpen(false);
+    setVariablesOpen(false);
+    setChartPanelId(el.id);
+  };
+
+  const onAddChart = () => {
+    const c = viewportCenterScene();
+    addChart({ x: c.x - 210, y: c.y - 140 });
+  };
+
+  const onChartChange = (id: string, chart: BoardChart) => {
+    const el = sceneRef.current[id];
+    if (!el || !canEdit || isLockedForMe(id)) {
+      return;
+    }
+    const before = cloneScene(sceneRef.current);
+    commit(before, { ...sceneRef.current, [id]: { ...el, chart } }, [id]);
   };
 
   // Drops a poll in the middle of the current view (the toolbar has no scene
@@ -4844,6 +4881,13 @@ export const WhiteboardCanvas = ({
           params: { userId: workspace.userId, nodeId: el.nodeId },
         });
       }
+      return;
+    }
+    // A chart has no label to type into: its data opens in the side panel.
+    if (el.type === 'chart') {
+      setLayersOpen(false);
+      setVariablesOpen(false);
+      setChartPanelId(id);
       return;
     }
     if (!canEdit) {
@@ -5373,6 +5417,7 @@ export const WhiteboardCanvas = ({
                 currentUserId={workspace.userId}
                 element={shown.element}
                 variable={shown.variable}
+                chart={shown.chart}
                 scene={scene}
                 editing={editing?.id === el.id}
                 canEdit={canEdit}
@@ -6276,7 +6321,9 @@ export const WhiteboardCanvas = ({
         onToggleVariables={() => {
           setVariablesOpen((open) => !open);
           setLayersOpen(false);
+          setChartPanelId(null);
         }}
+        onAddChart={onAddChart}
         connectorContext={connectorContext}
         connectorRouting={connectorRouting}
         onConnectorRouting={onConnectorRouting}
@@ -6306,6 +6353,7 @@ export const WhiteboardCanvas = ({
         onToggleLayers={() => {
           setLayersOpen((open) => !open);
           setVariablesOpen(false);
+          setChartPanelId(null);
         }}
         privateMode={privateMode}
         onPrivateMode={togglePrivateMode}
@@ -6685,6 +6733,7 @@ export const WhiteboardCanvas = ({
                 run: () => placeClickElement('mindmap', canvasMenu.scene),
               },
               { label: 'Poll', run: () => addPoll(canvasMenu.scene) },
+              { label: 'Chart', run: () => addChart(canvasMenu.scene) },
             ].map((item) => (
               <button
                 key={item.label}
@@ -6782,6 +6831,18 @@ export const WhiteboardCanvas = ({
           onReparent={reparentElement}
           onGroupSelection={groupSelection}
           onClose={() => setLayersOpen(false)}
+        />
+      )}
+
+      {chartPanelId && scene[chartPanelId]?.chart && (
+        <BoardChartPanel
+          key={chartPanelId}
+          chart={scene[chartPanelId]!.chart!}
+          ctx={formulaCtx}
+          variables={variables}
+          canEdit={canEdit && !isLockedForMe(chartPanelId)}
+          onChange={(chart) => onChartChange(chartPanelId, chart)}
+          onClose={() => setChartPanelId(null)}
         />
       )}
 

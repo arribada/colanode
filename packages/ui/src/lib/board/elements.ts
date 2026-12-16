@@ -180,6 +180,12 @@ export const ELEMENT_DEFAULTS: Record<BoardElementType, ElementDefault> = {
     h: 96,
     style: { fill: DEFAULT_STROKE },
   },
+  // A chart: room for a title, a legend, axes and a handful of bars.
+  chart: {
+    w: 420,
+    h: 280,
+    style: { fill: '#ffffff', stroke: '#e2e8f0', strokeWidth: 1 },
+  },
   // A board variable's chip: name above, value below.
   variable: {
     w: 200,
@@ -438,6 +444,7 @@ const OBSTACLE_TYPES: BoardElementType[] = [
   'nodeCard',
   'poll',
   'variable',
+  'chart',
 ];
 
 /**
