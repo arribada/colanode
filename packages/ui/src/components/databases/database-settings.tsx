@@ -91,7 +91,13 @@ export const DatabaseSettings = ({
     <Fragment>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Settings className="size-4 cursor-pointer text-muted-foreground hover:text-foreground" />
+          <button
+            type="button"
+            aria-label="Database settings"
+            className="flex cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
+          >
+            <Settings className="size-4" />
+          </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent side="bottom" className="mr-2 w-80">
           <DropdownMenuLabel>{database.name}</DropdownMenuLabel>
