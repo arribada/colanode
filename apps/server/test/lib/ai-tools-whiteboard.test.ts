@@ -649,3 +649,151 @@ describe('board charts', () => {
     ).rejects.toThrow(/Added element c chart: A · Cost: the formula ends too early/);
   });
 });
+
+describe('board charts fed by a wiki database', () => {
+  const seedDatabase = async () => {
+    const account = await createAccount({ name: 'Dee' });
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const space = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const ctx = { userId: user.id, workspaceId: workspace.id };
+    const databaseId = generateId(IdType.Database);
+    const attributes: NodeAttributes = {
+      type: 'database',
+      name: 'Tasks',
+      parentId: space,
+      fields: {
+        status: {
+          id: 'status',
+          type: 'select',
+          name: 'Status',
+          index: 'a0',
+          options: {
+            o1: { id: 'o1', name: 'Done', color: 'green', index: 'a0' },
+            o2: { id: 'o2', name: 'To do', color: 'gray', index: 'a1' },
+          },
+        },
+        cost: { id: 'cost', type: 'number', name: 'Cost', index: 'a1' },
+      },
+    };
+    await createNode({
+      nodeId: databaseId,
+      rootId: space,
+      attributes,
+      userId: user.id,
+      workspaceId: workspace.id,
+    });
+    const rows: [string, number][] = [
+      ['o1', 100],
+      ['o1', 50],
+      ['o2', 30],
+    ];
+    for (const [status, cost] of rows) {
+      await createNode({
+        nodeId: generateId(IdType.Record),
+        rootId: space,
+        attributes: {
+          type: 'record',
+          parentId: databaseId,
+          databaseId,
+          name: `${status}-${cost}`,
+          fields: {
+            status: { type: 'string', value: status },
+            cost: { type: 'number', value: cost },
+          },
+        },
+        userId: user.id,
+        workspaceId: workspace.id,
+      });
+    }
+    const wb = await createWhiteboard(ctx, { parentId: space, name: 'Dash' });
+    return { ctx, databaseId, wb };
+  };
+
+  it('groups the records, by field names, and reads the computed table back', async () => {
+    const { ctx, databaseId, wb } = await seedDatabase();
+    await editWhiteboard(ctx, {
+      id: wb.id,
+      add: [
+        {
+          type: 'chart',
+          x: 0,
+          y: 0,
+          chart: {
+            kind: 'bar',
+            source: {
+              databaseId,
+              groupBy: 'Status',
+              aggregate: 'sum',
+              valueFieldIds: ['cost'],
+            },
+          },
+        },
+      ],
+    });
+    const board = await getWhiteboard(ctx, { id: wb.id });
+    expect(board.elements[0]!.chart).toMatchObject({
+      series: ['Cost'],
+      rows: [
+        { label: 'Done', computed: [150] },
+        { label: 'To do', computed: [30] },
+      ],
+      source: {
+        databaseId,
+        groupBy: 'status',
+        aggregate: 'sum',
+        databaseName: 'Tasks',
+      },
+      recordCount: 3,
+    });
+
+    // null goes back to the typed rows.
+    await editWhiteboard(ctx, {
+      id: wb.id,
+      update: [{ id: board.elements[0]!.id, chart: { source: null } }],
+    });
+    const after = await getWhiteboard(ctx, { id: wb.id });
+    expect(after.elements[0]!.chart!.source).toBeUndefined();
+  });
+
+  it('refuses a source whose database or field does not exist', async () => {
+    const { ctx, databaseId, wb } = await seedDatabase();
+    await expect(
+      editWhiteboard(ctx, {
+        id: wb.id,
+        add: [
+          {
+            type: 'chart',
+            ref: 'c',
+            x: 0,
+            y: 0,
+            chart: { source: { databaseId, groupBy: 'Nope' } },
+          },
+        ],
+      })
+    ).rejects.toThrow(
+      /Added element c chart source: the group-by field Nope is not in this database/
+    );
+    await expect(
+      editWhiteboard(ctx, {
+        id: wb.id,
+        add: [
+          {
+            type: 'chart',
+            ref: 'd',
+            x: 0,
+            y: 0,
+            chart: { source: { databaseId: 'missingdb', groupBy: 'name' } },
+          },
+        ],
+      })
+    ).rejects.toThrow(/database missingdb is not found, or not shared with you/);
+  });
+});

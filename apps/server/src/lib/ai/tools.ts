@@ -27,9 +27,14 @@ import {
   boardElementStyleSchema,
   boardElementTypeSchema,
   boardSceneSchema,
+  aggregateBoardChartRecords,
   BoardChart,
   boardChartSchema,
+  BoardChartSource,
+  boardChartSourceError,
+  boardChartSourceSchema,
   boardChartSyntaxErrors,
+  BoardChartTable,
   BoardVariable,
   boardVariableKey,
   boardVariableSchema,
@@ -1864,7 +1869,70 @@ export interface BoardChartSummary {
     display: string[];
   }[];
   errors?: string[];
+  // For a chart fed by a wiki database: where its rows come from.
+  source?: BoardChartSource & { databaseName?: string };
+  recordCount?: number;
+  sourceError?: string;
 }
+
+// A database-fed chart's table, loaded with the caller's own access.
+export interface LoadedBoardChartTable {
+  table?: BoardChartTable;
+  error?: string;
+  databaseName?: string;
+}
+
+const toIso = (value: unknown): string | null => {
+  if (!value) {
+    return null;
+  }
+  const date = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+};
+
+/**
+ * The table a database gives a chart, read as the caller: a database they
+ * cannot open yields an error, never its records.
+ */
+export const loadBoardChartTable = async (
+  ctx: WikiToolContext,
+  source: BoardChartSource
+): Promise<LoadedBoardChartTable> => {
+  let node;
+  try {
+    ({ node } = await requireAccessibleNode(source.databaseId, ctx));
+  } catch {
+    return { error: 'the database is not found, or not shared with you' };
+  }
+  if (node.type !== 'database') {
+    return { error: `${source.databaseId} is not a database` };
+  }
+  const attributes = node.attributes as DatabaseAttributes;
+  const fields = attributes.fields ?? {};
+  const error = boardChartSourceError(source, fields);
+  if (error) {
+    return { error, databaseName: attributes.name };
+  }
+  const rows = await fetchAllRecords(
+    source.databaseId,
+    ctx.workspaceId,
+    ctx.userId,
+    { visibleOnly: true }
+  );
+  const records = rows.map((row) => {
+    const record = row.attributes as RecordAttributes;
+    return {
+      name: record.name,
+      fields: record.fields ?? {},
+      createdAt: toIso(row.created_at),
+      updatedAt: toIso(row.updated_at),
+    };
+  });
+  return {
+    table: aggregateBoardChartRecords(source, fields, records),
+    databaseName: attributes.name,
+  };
+};
 
 export interface BoardConnectorSummary {
   id: string;
@@ -3016,6 +3084,8 @@ export const summariseBoardScene = (
     // The board's variables (`variables` / `boardVariables`), for {{…}}
     // tokens and bound sizes.
     variables?: unknown;
+    // Database-fed charts' tables by element id (loadBoardChartTable).
+    chartTables?: ReadonlyMap<string, LoadedBoardChartTable>;
   }
 ): BoardSceneSummary => {
   const variableRows = readBoardVariables(options.variables);
@@ -3109,7 +3179,19 @@ export const summariseBoardScene = (
     if (type === 'chart') {
       const parsed = boardChartSchema.safeParse(raw.chart);
       if (parsed.success) {
-        const chart = parsed.data;
+        const typed = parsed.data;
+        const loaded = typed.source
+          ? options.chartTables?.get(id)
+          : undefined;
+        // A database-fed chart reads the database's table, not its typed
+        // rows (kept aside for when the source is removed).
+        const chart: BoardChart = typed.source
+          ? {
+              ...typed,
+              series: loaded?.table?.series ?? [],
+              rows: loaded?.table?.rows ?? [],
+            }
+          : typed;
         const data = evaluateBoardChart(chart, formulas);
         summary.chart = {
           kind: chart.kind,
@@ -3124,6 +3206,20 @@ export const summariseBoardScene = (
             display: data.rows[i]!.cells.map((c) => c.display),
           })),
           ...(data.errors.length > 0 ? { errors: data.errors } : {}),
+          ...(typed.source
+            ? {
+                source: {
+                  ...typed.source,
+                  ...(loaded?.databaseName
+                    ? { databaseName: loaded.databaseName }
+                    : {}),
+                },
+                ...(loaded?.table
+                  ? { recordCount: loaded.table.recordCount }
+                  : {}),
+                ...(loaded?.error ? { sourceError: loaded.error } : {}),
+              }
+            : {}),
         };
       }
     }
@@ -3233,6 +3329,25 @@ export const getWhiteboard = async (
   }
 
   const labels = await resolveNodeLabels(ctx, boardNodeCardIds(scene));
+
+  // Database-fed charts read their database as the caller, in parallel.
+  const chartTables = new Map<string, LoadedBoardChartTable>();
+  await Promise.all(
+    Object.entries(readObject(scene)).map(async ([key, value]) => {
+      const raw = readObject(value);
+      const privateBy = readText(raw.privateBy);
+      if (raw.type !== 'chart' || (privateBy && privateBy !== ctx.userId)) {
+        return;
+      }
+      const chart = boardChartSchema.safeParse(raw.chart);
+      if (chart.success && chart.data.source) {
+        chartTables.set(
+          readText(raw.id) ?? key,
+          await loadBoardChartTable(ctx, chart.data.source)
+        );
+      }
+    })
+  );
   return {
     id: node.id,
     name: nodeName(node),
@@ -3245,6 +3360,7 @@ export const getWhiteboard = async (
         node.type === 'whiteboard'
           ? attributes.variables
           : attributes.boardVariables,
+      chartTables,
     }),
   };
 };
@@ -3344,8 +3460,20 @@ export interface BoardElementAddInput {
   chart?: BoardChartInput;
 }
 
+export interface BoardChartSourceInput {
+  databaseId: string;
+  groupBy: string;
+  dateBucket?: BoardChartSource['dateBucket'];
+  aggregate?: BoardChartSource['aggregate'];
+  valueFieldIds?: string[];
+  sort?: BoardChartSource['sort'];
+  limit?: number;
+}
+
 export interface BoardChartInput {
   kind?: BoardChart['kind'];
+  // A wiki database to read instead of the typed rows; null removes it.
+  source?: BoardChartSourceInput | null;
   title?: string;
   series?: string[];
   rows?: { label: string; values: string[] }[];
@@ -3391,13 +3519,17 @@ const buildBoardChart = (
   base: BoardChart | undefined,
   input: BoardChartInput
 ): BoardChart => {
-  const parsed = boardChartSchema.safeParse({
+  const merged: Record<string, unknown> = {
     kind: 'bar',
     series: [],
     rows: [],
     ...(base ?? {}),
     ...input,
-  });
+  };
+  if (input.source === null) {
+    delete merged.source;
+  }
+  const parsed = boardChartSchema.safeParse(merged);
   if (!parsed.success) {
     throw new WikiToolError(
       `${where} chart: ${parsed.error.issues[0]?.message ?? 'not a valid chart'}.`
@@ -3560,6 +3692,78 @@ export const editWhiteboard = async (
     );
   }
   const variablesKey = sceneKey === 'scene' ? 'variables' : 'boardVariables';
+
+  // A chart source names its database and fields; check them now, as the
+  // caller, and store field ids even when names were given.
+  const resolveSource = async (
+    where: string,
+    raw: BoardChartSourceInput
+  ): Promise<BoardChartSource> => {
+    const parsedSource = boardChartSourceSchema.safeParse(raw);
+    if (!parsedSource.success) {
+      throw new WikiToolError(
+        `${where} chart source: ${parsedSource.error.issues[0]?.message ?? 'not valid'}.`
+      );
+    }
+    const source = parsedSource.data;
+    let databaseNode;
+    try {
+      ({ node: databaseNode } = await requireAccessibleNode(
+        source.databaseId,
+        ctx
+      ));
+    } catch {
+      throw new WikiToolError(
+        `${where} chart source: database ${source.databaseId} is not found, or not shared with you.`
+      );
+    }
+    if (databaseNode.type !== 'database') {
+      throw new WikiToolError(
+        `${where} chart source: ${source.databaseId} is a ${databaseNode.type}, not a database.`
+      );
+    }
+    const fields = (databaseNode.attributes as DatabaseAttributes).fields ?? {};
+    const byName = (ref: string): string => {
+      if (ref === 'name' || fields[ref]) {
+        return ref;
+      }
+      const match = Object.values(fields).find(
+        (f) => f.name.trim().toLowerCase() === ref.trim().toLowerCase()
+      );
+      return match?.id ?? ref;
+    };
+    const resolved: BoardChartSource = {
+      ...source,
+      groupBy: byName(source.groupBy),
+      ...(source.valueFieldIds
+        ? { valueFieldIds: source.valueFieldIds.map(byName) }
+        : {}),
+    };
+    const error = boardChartSourceError(resolved, fields);
+    if (error) {
+      throw new WikiToolError(`${where} chart source: ${error}.`);
+    }
+    return resolved;
+  };
+  for (const [i, add] of adds.entries()) {
+    if (add.chart?.source) {
+      add.chart = {
+        ...add.chart,
+        source: await resolveSource(
+          `Added element ${add.ref ?? `#${i + 1}`}`,
+          add.chart.source
+        ),
+      };
+    }
+  }
+  for (const patch of updates) {
+    if (patch.chart?.source) {
+      patch.chart = {
+        ...patch.chart,
+        source: await resolveSource(`Element ${patch.id}`, patch.chart.source),
+      };
+    }
+  }
 
   const user = await fetchWorkspaceUser(ctx);
   const model = getNodeModel(node.type);
@@ -4809,6 +5013,43 @@ const boardChartToolInput = z
       .boolean()
       .optional()
       .describe('Print values on the chart. Default true.'),
+    source: z
+      .object({
+        databaseId: z.string().describe('The wiki database to read.'),
+        groupBy: z
+          .string()
+          .describe(
+            'Field to group records by: its id or name, or "name" for the record name. Select, multi-select, checkbox, date, text and number fields; not relations or people.'
+          ),
+        dateBucket: z
+          .enum(['day', 'week', 'month', 'year'])
+          .optional()
+          .describe('For a date field. Default month.'),
+        aggregate: z
+          .enum(['count', 'sum', 'average'])
+          .optional()
+          .describe('count (default) records per group, or sum / average of valueFieldIds.'),
+        valueFieldIds: z
+          .array(z.string())
+          .optional()
+          .describe('Number fields (ids or names) to sum or average; one series each.'),
+        sort: z
+          .enum(['value', 'label'])
+          .optional()
+          .describe('Default: by label for dates, biggest first otherwise.'),
+        limit: z
+          .number()
+          .int()
+          .min(2)
+          .max(100)
+          .optional()
+          .describe('Groups shown before the rest fold into Other. Default 20.'),
+      })
+      .nullable()
+      .optional()
+      .describe(
+        'Read a wiki database instead of rows: the chart follows its records. null goes back to the typed rows.'
+      ),
   })
   .describe(
     'A chart drawn from its own table. Cells are formulas over the board variables, so the chart follows them.'
@@ -5131,7 +5372,7 @@ export const wikiToolDefinitions: WikiToolDefinition[] = [
   defineTool({
     name: 'get_whiteboard',
     description:
-      "Read a whiteboard, or the board view of a page or folder, back to front: elements with their text, shape, badge, frame, group, mind-map parent, node cards (with the linked node's current name when you can read it) and images; connectors with their ends, label, kind and arrow heads; frames with the elements inside them; the board variables with their computed values; and charts with their kind and table, each cell's formula beside the value it computes to. A text holding {{expression | format}} tokens also comes back as renderedText (renderedLabel for a connector), as the board shows it; bindW / bindH are given when a size comes from a formula, and geometry is the computed box. Read-only; other people's private elements are left out. Returns { id, name, type, elementCount, elements, connectors, frames, variables: [{ id, name, value, display, expression?, unit?, note?, error? }] }.",
+      "Read a whiteboard, or the board view of a page or folder, back to front: elements with their text, shape, badge, frame, group, mind-map parent, node cards (with the linked node's current name when you can read it) and images; connectors with their ends, label, kind and arrow heads; frames with the elements inside them; the board variables with their computed values; and charts with their kind and table, each cell's formula beside the value it computes to (a chart fed by a wiki database gives its source, the groups it computed and its record count). A text holding {{expression | format}} tokens also comes back as renderedText (renderedLabel for a connector), as the board shows it; bindW / bindH are given when a size comes from a formula, and geometry is the computed box. Read-only; other people's private elements are left out. Returns { id, name, type, elementCount, elements, connectors, frames, variables: [{ id, name, value, display, expression?, unit?, note?, error? }] }.",
     inputSchema: getWhiteboardInput,
     run: getWhiteboard,
     action: (input, result) => ({
@@ -5155,7 +5396,7 @@ export const wikiToolDefinitions: WikiToolDefinition[] = [
   defineTool({
     name: 'edit_whiteboard',
     description:
-      'Edit a whiteboard by adding, updating and deleting elements in one call. add creates elements (sticky notes, rect/ellipse/diamond shapes, text, connectors, frames, freehand, mindmap nodes, images, icons, node cards, polls) -- each added element is placed on top, and you may give it a ref so a connector added in the same call points at it with fromRef/toRef, while existing elements are wired with fromId/toId. update patches elements by id (position, size, text, style, hidden, and so on). delete removes elements by id. variables.set creates or changes board variables by name (a value, or an expression over other variables) and variables.delete removes them; any text can show one with a token such as {{cost | £, 0}} ({{x | k£, 1}} divides by 1000, {{x | %, 0}} shows a percentage), bindW / bindH size an element from a formula, its height growing up from the bottom edge, and a chart element (type chart, with chart: kind bar / stacked / hbar / line / area / pie / donut, series, rows of { label, values }) draws a multi-series chart whose cells are formulas over the variables. A formula with a syntax error is refused, naming the variable, element or token; one that only fails to compute (unknown variable, cycle) is saved and listed in warnings. Coordinates are scene units, matching get_whiteboard geometry. Returns { id, added, updated, deleted, variables?, warnings? }.',
+      'Edit a whiteboard by adding, updating and deleting elements in one call. add creates elements (sticky notes, rect/ellipse/diamond shapes, text, connectors, frames, freehand, mindmap nodes, images, icons, node cards, polls) -- each added element is placed on top, and you may give it a ref so a connector added in the same call points at it with fromRef/toRef, while existing elements are wired with fromId/toId. update patches elements by id (position, size, text, style, hidden, and so on). delete removes elements by id. variables.set creates or changes board variables by name (a value, or an expression over other variables) and variables.delete removes them; any text can show one with a token such as {{cost | £, 0}} ({{x | k£, 1}} divides by 1000, {{x | %, 0}} shows a percentage), bindW / bindH size an element from a formula, its height growing up from the bottom edge, and a chart element (type chart, with chart: kind bar / stacked / hbar / line / area / pie / donut, series, rows of { label, values }) draws a multi-series chart whose cells are formulas over the variables, or, with chart.source, the records of a wiki database grouped by a field and counted, summed or averaged. A formula with a syntax error is refused, naming the variable, element or token; one that only fails to compute (unknown variable, cycle) is saved and listed in warnings. Coordinates are scene units, matching get_whiteboard geometry. Returns { id, added, updated, deleted, variables?, warnings? }.',
     inputSchema: editWhiteboardInput,
     run: editWhiteboard,
     action: (input, result) => ({
