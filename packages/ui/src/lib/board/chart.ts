@@ -658,11 +658,12 @@ export const layoutChart = (
       endLabels.every((y) => Math.abs(y - last.y) >= 12)
     ) {
       endLabels.push(last.y);
+      // To the right of the last point, where the line has already ended.
       layout.texts.push({
-        x: last.x,
-        y: last.y - 8,
+        x: last.x + 7,
+        y: last.y + 4,
         text: last.display,
-        anchor: 'middle',
+        anchor: 'start',
         fill: CHART_INK.secondary,
       });
     }

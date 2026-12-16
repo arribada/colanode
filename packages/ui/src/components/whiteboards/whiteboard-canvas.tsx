@@ -4428,8 +4428,9 @@ export const WhiteboardCanvas = ({
   };
 
   const onAddChart = () => {
+    // Left of centre: its data panel opens over the right of the board.
     const c = viewportCenterScene();
-    addChart({ x: c.x - 210, y: c.y - 140 });
+    addChart({ x: c.x - 210 - 180, y: c.y - 140 });
   };
 
   const onChartChange = (id: string, chart: BoardChart) => {
