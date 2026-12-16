@@ -1,15 +1,16 @@
 import {
   Copy,
+  Download,
   FileStack,
+  FolderInput,
   Image,
   LetterText,
-  Settings,
-  Trash2,
   Lock,
   LockOpen,
-  Users,
-  Download,
+  Settings,
+  Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import { Fragment, useCallback, useState } from 'react';
 
@@ -17,12 +18,14 @@ import { LocalDatabaseNode, LocalNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { NodeCollaboratorsDialog } from '@colanode/ui/components/collaborators/node-collaborators-dialog';
+import { Database } from '@colanode/ui/components/databases/database';
 import { DatabaseTemplatesDialog } from '@colanode/ui/components/databases/database-templates-dialog';
 import { DatabaseUpdateDialog } from '@colanode/ui/components/databases/database-update-dialog';
-import { Database } from '@colanode/ui/components/databases/database';
 import { useExportCsvMutation } from '@colanode/ui/components/databases/view-csv-actions';
 import { ViewImportCsvDialog } from '@colanode/ui/components/databases/view-import-csv-dialog';
+import { CopyLinkAction } from '@colanode/ui/components/nodes/node-copy-link-action';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import { NodeMoveDialog } from '@colanode/ui/components/pages/page-move-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -52,6 +55,7 @@ export const DatabaseSettings = ({
   const [showImportDialog, setShowImportDialog] = useState(false);
 
   const canEdit = hasNodeRole(role, 'editor');
+  const [showMoveDialog, setShowMoveDialog] = useState(false);
   const canDelete = hasNodeRole(role, 'admin');
   const isLocked = database.locked ?? false;
   const canImport = canEdit && !isLocked;
@@ -92,6 +96,7 @@ export const DatabaseSettings = ({
         <DropdownMenuContent side="bottom" className="mr-2 w-80">
           <DropdownMenuLabel>{database.name}</DropdownMenuLabel>
           <DropdownMenuSeparator />
+          <CopyLinkAction nodeId={database.id} item={DropdownMenuItem} />
           <DropdownMenuItem
             className="flex items-center gap-2 cursor-pointer"
             onClick={() => {
@@ -131,6 +136,14 @@ export const DatabaseSettings = ({
               <Lock className="size-4" />
             )}
             {isLocked ? 'Unlock database' : 'Lock database'}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="flex items-center gap-2 cursor-pointer"
+            disabled={!canEdit}
+            onClick={() => canEdit && setShowMoveDialog(true)}
+          >
+            <FolderInput className="size-4" />
+            Move to…
           </DropdownMenuItem>
           <DropdownMenuItem
             className="flex items-center gap-2 cursor-pointer"
@@ -208,6 +221,13 @@ export const DatabaseSettings = ({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {showMoveDialog && (
+        <NodeMoveDialog
+          node={database}
+          open={showMoveDialog}
+          onOpenChange={setShowMoveDialog}
+        />
+      )}
       <NodeDeleteDialog
         id={database.id}
         title="Are you sure you want delete this database?"

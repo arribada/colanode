@@ -492,7 +492,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
       )}
       {moveOpen && (
         <PageMoveDialog
-          page={page}
+          node={page}
           open={moveOpen}
           onOpenChange={setMoveOpen}
         />

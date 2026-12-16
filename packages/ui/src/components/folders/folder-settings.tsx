@@ -1,4 +1,11 @@
-import { Image, LetterText, Settings, Trash2, Users } from 'lucide-react';
+import {
+  FolderInput,
+  Image,
+  LetterText,
+  Settings,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { Fragment, useState } from 'react';
 
 import { LocalFolderNode, LocalNode } from '@colanode/client/types';
@@ -6,7 +13,9 @@ import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { NodeCollaboratorsDialog } from '@colanode/ui/components/collaborators/node-collaborators-dialog';
 import { FolderUpdateDialog } from '@colanode/ui/components/folders/folder-update-dialog';
+import { CopyLinkAction } from '@colanode/ui/components/nodes/node-copy-link-action';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import { NodeMoveDialog } from '@colanode/ui/components/pages/page-move-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -32,6 +41,7 @@ export const FolderSettings = ({
   const [showCollaboratorsDialog, setShowCollaboratorsDialog] = useState(false);
 
   const canEdit = hasNodeRole(role, 'editor');
+  const [showMoveDialog, setShowMoveDialog] = useState(false);
   const canDelete = hasNodeRole(role, 'editor');
 
   return (
@@ -49,6 +59,7 @@ export const FolderSettings = ({
         <DropdownMenuContent side="bottom" className="mr-2 w-80">
           <DropdownMenuLabel>{folder.name}</DropdownMenuLabel>
           <DropdownMenuSeparator />
+          <CopyLinkAction nodeId={folder.id} item={DropdownMenuItem} />
           <DropdownMenuItem
             className="flex items-center gap-2 cursor-pointer"
             onClick={() => {
@@ -86,6 +97,14 @@ export const FolderSettings = ({
           </DropdownMenuItem>
           <DropdownMenuItem
             className="flex items-center gap-2 cursor-pointer"
+            disabled={!canEdit}
+            onClick={() => canEdit && setShowMoveDialog(true)}
+          >
+            <FolderInput className="size-4" />
+            Move to…
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="flex items-center gap-2 cursor-pointer"
             onClick={() => {
               if (!canDelete) {
                 return;
@@ -120,6 +139,13 @@ export const FolderSettings = ({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {showMoveDialog && (
+        <NodeMoveDialog
+          node={folder}
+          open={showMoveDialog}
+          onOpenChange={setShowMoveDialog}
+        />
+      )}
       <NodeDeleteDialog
         id={folder.id}
         title="Are you sure you want delete this folder?"

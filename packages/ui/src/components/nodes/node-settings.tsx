@@ -45,7 +45,7 @@ export const NodeSettings = ({ node, nodes, role }: NodeSettingsProps) => {
   }
 
   if (node.type === 'whiteboard') {
-    return <WhiteboardSettings whiteboard={node} role={role} />;
+    return <WhiteboardSettings whiteboard={node} nodes={nodes} role={role} />;
   }
 
   return null;

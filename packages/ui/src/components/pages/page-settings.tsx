@@ -595,7 +595,7 @@ export const PageSettings = ({ page, nodes, role }: PageSettingsProps) => {
         onOpenChange={setShowUpdateDialog}
       />
       <PageMoveDialog
-        page={page}
+        node={page}
         open={showMoveDialog}
         onOpenChange={setShowMoveDialog}
       />

@@ -82,6 +82,10 @@ import {
   usePresences,
   usePresencePublisher,
 } from '@colanode/ui/hooks/use-presence';
+import {
+  BOARD_ACTION_EVENT,
+  BoardActionDetail,
+} from '@colanode/ui/lib/board/actions';
 import { sampleChart } from '@colanode/ui/lib/board/chart';
 import { readCustomColors } from '@colanode/ui/lib/board/custom-colors';
 import {
@@ -5028,6 +5032,36 @@ export const WhiteboardCanvas = ({
       toast.error('Could not export board as PDF');
     }
   };
+
+  // The board's ⚙ menu sits in the page header, outside this component; it
+  // asks for an export or a presentation through a window event. The ref
+  // holds this render's handlers so the listener is added once.
+  const boardActionsRef = useRef({
+    png: onExport,
+    svg: onExportSvg,
+    pdf: onExportPdf,
+    present: startPresenting,
+  });
+  boardActionsRef.current = {
+    png: onExport,
+    svg: onExportSvg,
+    pdf: onExportPdf,
+    present: startPresenting,
+  };
+  useEffect(() => {
+    if (embedded) {
+      return;
+    }
+    const onAction = (event: Event) => {
+      const detail = (event as CustomEvent<BoardActionDetail>).detail;
+      if (detail?.nodeId !== node.id) {
+        return;
+      }
+      void boardActionsRef.current[detail.action]?.();
+    };
+    window.addEventListener(BOARD_ACTION_EVENT, onAction);
+    return () => window.removeEventListener(BOARD_ACTION_EVENT, onAction);
+  }, [node.id, embedded]);
 
   // ----- rendering ---------------------------------------------------------
   // Collapsed mind-map descendants, plus anything hidden from the layers

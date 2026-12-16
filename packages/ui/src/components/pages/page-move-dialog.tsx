@@ -4,7 +4,12 @@ import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import { mapNodeAttributes } from '@colanode/client/lib';
-import { LocalPageNode } from '@colanode/client/types';
+import {
+  LocalDatabaseNode,
+  LocalFolderNode,
+  LocalPageNode,
+  LocalWhiteboardNode,
+} from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import {
   Dialog,
@@ -23,17 +28,21 @@ import {
 import { collectDescendantIds } from '@colanode/ui/lib/nodes';
 import { cn } from '@colanode/ui/lib/utils';
 
-interface PageMoveDialogProps {
-  page: LocalPageNode;
+// Anything that lives in the page tree can be moved the same way.
+export type MovableNode =
+  LocalPageNode | LocalWhiteboardNode | LocalDatabaseNode | LocalFolderNode;
+
+interface NodeMoveDialogProps {
+  node: MovableNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
-export const PageMoveDialog = ({
-  page,
+export const NodeMoveDialog = ({
+  node: page,
   open,
   onOpenChange,
-}: PageMoveDialogProps) => {
+}: NodeMoveDialogProps) => {
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
   const [query, setQuery] = useState('');
@@ -241,3 +250,6 @@ export const PageMoveDialog = ({
     </Dialog>
   );
 };
+
+/** The page's own name for it, kept for the page call sites. */
+export const PageMoveDialog = NodeMoveDialog;
