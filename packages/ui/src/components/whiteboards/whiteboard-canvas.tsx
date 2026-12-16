@@ -58,6 +58,7 @@ import {
   resolveBoundBox,
 } from '@colanode/core';
 import { PresenceAvatars } from '@colanode/ui/components/presence/presence-avatars';
+import { BoardChartDatabaseFeeder } from '@colanode/ui/components/whiteboards/board/board-chart-database-feeder';
 import { BoardChartPanel } from '@colanode/ui/components/whiteboards/board/board-chart-panel';
 import { BoardCommentsPanel } from '@colanode/ui/components/whiteboards/board/board-comments-panel';
 import { BoardElementView } from '@colanode/ui/components/whiteboards/board/board-element';
@@ -99,6 +100,7 @@ import {
   bottomZ,
 } from '@colanode/ui/lib/board/elements';
 import {
+  BoardChartDbState,
   displayElement,
   ElementDisplay,
   formulaContextOf,
@@ -4043,6 +4045,15 @@ export const WhiteboardCanvas = ({
   const [variablesOpen, setVariablesOpen] = useState(false);
   // The chart whose data panel is open.
   const [chartPanelId, setChartPanelId] = useState<string | null>(null);
+  // What each database-fed chart's feeder last reported, by element id.
+  const [dbTables, setDbTables] = useState<Record<string, BoardChartDbState>>(
+    {}
+  );
+  const onDbState = useCallback(
+    (elementId: string, state: BoardChartDbState) =>
+      setDbTables((prev) => ({ ...prev, [elementId]: state })),
+    []
+  );
 
   const toggleElementFlag = (id: string, flag: 'hidden' | 'locked') => {
     const el = sceneRef.current[id];
@@ -5039,12 +5050,23 @@ export const WhiteboardCanvas = ({
   // that did not change is not recomputed until the variables do.
   const displayCache = useMemo(
     () => new WeakMap<BoardElement, ElementDisplay>(),
-    [formulaCtx, variables]
+    [formulaCtx, variables, dbTables]
+  );
+  // Charts that read a database. Keyed by their source below, so moving a
+  // chart does not reload its records.
+  const chartSources = useMemo(
+    () =>
+      Object.values(scene).flatMap((el) =>
+        el.type === 'chart' && el.chart?.source
+          ? [{ id: el.id, source: el.chart.source }]
+          : []
+      ),
+    [scene]
   );
   const displayOf = (el: BoardElement): ElementDisplay => {
     let shown = displayCache.get(el);
     if (!shown) {
-      shown = displayElement(el, formulaCtx, variables);
+      shown = displayElement(el, formulaCtx, variables, dbTables);
       displayCache.set(el, shown);
     }
     return shown;
@@ -6835,10 +6857,20 @@ export const WhiteboardCanvas = ({
         />
       )}
 
+      {chartSources.map((c) => (
+        <BoardChartDatabaseFeeder
+          key={`${c.id}:${JSON.stringify(c.source)}`}
+          elementId={c.id}
+          source={c.source}
+          onState={onDbState}
+        />
+      ))}
+
       {chartPanelId && scene[chartPanelId]?.chart && (
         <BoardChartPanel
           key={chartPanelId}
           chart={scene[chartPanelId]!.chart!}
+          dbState={dbTables[chartPanelId]}
           ctx={formulaCtx}
           variables={variables}
           canEdit={canEdit && !isLockedForMe(chartPanelId)}

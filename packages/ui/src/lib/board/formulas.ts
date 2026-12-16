@@ -1,4 +1,6 @@
 import {
+  BoardChart,
+  BoardChartTable,
   BoardElement,
   BoardScene,
   BoardVariable,
@@ -7,6 +9,7 @@ import {
   describeFormulaTokens,
   evaluateFormula,
   formatFormulaValue,
+  FieldAttributes,
   FormulaContext,
   FormulaToken,
   hasFormulaTokens,
@@ -79,6 +82,15 @@ export interface VariableChip {
   missing?: boolean;
 }
 
+/** What the canvas knows of the database a chart reads. */
+export interface BoardChartDbState {
+  loading: boolean;
+  table?: BoardChartTable;
+  error?: string;
+  databaseName?: string;
+  fields?: Record<string, FieldAttributes>;
+}
+
 export interface ElementDisplay {
   /** The element as drawn: labels with their tokens computed. */
   element: BoardElement;
@@ -129,7 +141,8 @@ export const variableChip = (
 export const displayElement = (
   el: BoardElement,
   ctx: FormulaContext,
-  variables: BoardVariables | undefined
+  variables: BoardVariables | undefined,
+  dbTables?: Record<string, BoardChartDbState>
 ): ElementDisplay => {
   const tokens: FormulaToken[] = [];
   let element = el;
@@ -155,7 +168,17 @@ export const displayElement = (
   ];
 
   if (el.type === 'chart' && el.chart) {
-    const data = evaluateChart(el.chart, ctx);
+    // A database-fed chart draws the table its database gives; the typed
+    // rows stay stored for when the source is removed.
+    const db = el.chart.source ? dbTables?.[el.id] : undefined;
+    const shown: BoardChart = el.chart.source
+      ? {
+          ...el.chart,
+          series: db?.table?.series ?? [],
+          rows: db?.table?.rows ?? [],
+        }
+      : el.chart;
+    const data = evaluateChart(shown, ctx);
     // The hover text is the chart's table: every value, readable without
     // matching colours, and the formulas that failed.
     const table = data.rows.slice(0, 25).map((row) => {
@@ -171,12 +194,30 @@ export const displayElement = (
     }
     const lines = [
       ...(el.chart.title ? [el.chart.title] : []),
+      ...(el.chart.source
+        ? [
+            `From ${db?.databaseName ?? 'a database'}${
+              db?.table ? ` · ${db.table.recordCount} records` : ''
+            }`,
+          ]
+        : []),
       ...table,
       ...data.errors.map((e) => `#ERR ${e}`),
     ];
+    const layout = layoutChart(shown, data, el);
+    if (el.chart.source && layout.empty) {
+      const text = db?.error
+        ? `⚠ ${db.error}`
+        : !db || (db.loading && !db.table)
+          ? 'Loading the database…'
+          : 'No records to chart yet';
+      const max = Math.max(8, Math.floor((el.w - 24) / 6));
+      layout.empty.text =
+        text.length > max ? `${text.slice(0, max - 1)}…` : text;
+    }
     return {
       element,
-      chart: layoutChart(el.chart, data, el),
+      chart: layout,
       ...(lines.length > 0 ? { title: lines.join('\n') } : {}),
     };
   }
