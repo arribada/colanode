@@ -40,6 +40,7 @@ export * from './types/crdt';
 export * from './lib/mentions';
 export * from './lib/board-formula';
 export * from './lib/board-chart';
+export * from './lib/board-chart-database';
 export * from './types/mentions';
 export * from './types/avatars';
 export * from './types/build';

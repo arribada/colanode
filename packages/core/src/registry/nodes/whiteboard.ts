@@ -182,6 +182,25 @@ export const boardChartKindSchema = z.enum([
 
 export type BoardChartKind = z.infer<typeof boardChartKindSchema>;
 
+// A chart fed by a wiki database instead of its own table: records grouped
+// by one field, each group counted or summed / averaged over number fields
+// (one series per field). Computed by lib/board-chart-database.ts.
+export const boardChartSourceSchema = z.object({
+  databaseId: z.string(),
+  // A field id, or "name" for the record name.
+  groupBy: z.string(),
+  // For a date field: how days are grouped. Absent = month.
+  dateBucket: z.enum(['day', 'week', 'month', 'year']).optional(),
+  aggregate: z.enum(['count', 'sum', 'average']).default('count'),
+  valueFieldIds: z.array(z.string()).optional(),
+  // Absent = by label for dates, biggest first otherwise.
+  sort: z.enum(['value', 'label']).optional(),
+  // Groups shown before the rest fold into "Other". Absent = 20.
+  limit: z.number().int().min(2).max(100).optional(),
+});
+
+export type BoardChartSource = z.infer<typeof boardChartSourceSchema>;
+
 export const boardChartSchema = z.object({
   kind: boardChartKindSchema,
   title: z.string().optional(),
@@ -197,6 +216,9 @@ export const boardChartSchema = z.object({
   decimals: z.number().int().min(0).max(10).optional(),
   // Value printed at the end of each bar / last point. Absent = on.
   valueLabels: z.boolean().optional(),
+  // When set, the table comes from this database; `series` and `rows` are
+  // kept aside for when the source is removed.
+  source: boardChartSourceSchema.optional(),
 });
 
 export type BoardChart = z.infer<typeof boardChartSchema>;
