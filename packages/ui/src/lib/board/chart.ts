@@ -68,7 +68,10 @@ export const chartFormat = boardChartFormat;
 export const niceTicks = (
   min: number,
   max: number,
-  count = 4
+  count = 4,
+  // Every value is a whole number (a count of records, say): a step below 1
+  // would print 0.25 records.
+  integral = false
 ): { lo: number; hi: number; ticks: number[] } => {
   let lo = Math.min(0, min);
   let hi = Math.max(0, max);
@@ -77,9 +80,10 @@ export const niceTicks = (
   }
   const raw = (hi - lo) / count;
   const power = 10 ** Math.floor(Math.log10(raw));
-  const step =
+  const nice =
     [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw) ??
     10 * power;
+  const step = integral ? Math.max(1, Math.ceil(nice)) : nice;
   lo = Math.floor(lo / step) * step;
   hi = Math.ceil(hi / step) * step;
   const ticks: number[] = [];
@@ -402,7 +406,9 @@ export const layoutChart = (
   }
   const { lo, hi, ticks } = niceTicks(
     Math.min(0, ...values),
-    Math.max(0, ...values)
+    Math.max(0, ...values),
+    4,
+    values.every((v) => Number.isInteger(v))
   );
   const showValues = chart.valueLabels !== false;
   const n = rows.length;

@@ -45,6 +45,12 @@ describe('niceTicks', () => {
     expect(niceTicks(-12, 30).lo).toBeLessThanOrEqual(-12);
     expect(niceTicks(0, 0)).toMatchObject({ lo: 0, hi: 1 });
   });
+
+  it('never steps below 1 when every value is whole', () => {
+    expect(niceTicks(0, 1, 4, true).ticks).toEqual([0, 1]);
+    expect(niceTicks(0, 3, 4, true).ticks).toEqual([0, 1, 2, 3]);
+    expect(niceTicks(0, 1).ticks).toEqual([0, 0.25, 0.5, 0.75, 1]);
+  });
 });
 
 describe('evaluateChart', () => {
